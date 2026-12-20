@@ -1,0 +1,17 @@
+[package]
+name = "astroai-desktop"
+version = "1.0.0"
+description = "AstroAI Desktop — Local LLM + Astro Gambit 1 NNUE Chess"
+authors = ["AstroAI"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"], default-features = false }
+dirs = "5"
+zip = "2"
