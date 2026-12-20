@@ -549,6 +549,12 @@
         }
         const acts = document.createElement("div");
         acts.className = "msg-actions";
+        if (m.tps) {
+          const meta = document.createElement("span");
+          meta.className = "msg-meta";
+          meta.textContent = `${m.tps} т/с`;
+          acts.appendChild(meta);
+        }
         const copyBtn = document.createElement("button");
         copyBtn.className = "msg-action-btn";
         copyBtn.textContent = "Копировать";
@@ -557,6 +563,29 @@
           toast("Ответ скопирован");
         };
         acts.appendChild(copyBtn);
+        const shareOneBtn = document.createElement("button");
+        shareOneBtn.className = "msg-action-btn";
+        shareOneBtn.textContent = "Поделиться";
+        shareOneBtn.onclick = async () => {
+          try {
+            const idx = chat.messages.indexOf(m);
+            const prevU = idx > 0 ? chat.messages[idx - 1] : null;
+            const pair = prevU && prevU.isUser ? [prevU, m] : [m];
+            const plain = JSON.stringify({
+              title: chat.title,
+              modelName: activeModelName() || "astroai",
+              messages: pair.map((x) => ({ isUser: !!x.isUser, text: x.text || "", toolSteps: x.toolSteps })),
+            });
+            const { cipherB64, keyB64Url } = await encryptSharePayload(plain);
+            const res = await invoke("share_payload", { jsonStr: JSON.stringify({ v: 2, cipher: cipherB64 }) });
+            const obj = JSON.parse(res);
+            await navigator.clipboard.writeText(`${obj.url}#${keyB64Url}`);
+            toast("E2EE ссылка на ответ скопирована");
+          } catch (e) {
+            toast("Ошибка: " + (e?.message || String(e)));
+          }
+        };
+        acts.appendChild(shareOneBtn);
         if (m === chat.messages[chat.messages.length - 1] && !isGenerating) {
           const regen = document.createElement("button");
           regen.className = "msg-action-btn";
@@ -1261,7 +1290,9 @@
               aiMsg.text += delta;
               genChunks++;
               const sec = Math.max(0.05, (performance.now() - tStart) / 1000);
-              $("status-line").textContent = `${(genChunks / sec).toFixed(1)} т/с`;
+              const tpsNow = (genChunks / sec).toFixed(1);
+              aiMsg.tps = tpsNow;
+              $("status-line").textContent = `${tpsNow} т/с`;
               scheduleRenderMessages();
             }
           } catch {}
@@ -2227,6 +2258,146 @@
       settings.promptPreset = b.dataset.ppreset;
       saveJson(STORAGE_SETTINGS, settings);
     };
+  });
+
+  async function openModelDropdown() {
+    const dd = $("model-dropdown");
+    if (!dd.classList.contains("hidden")) {
+      dd.classList.add("hidden");
+      return;
+    }
+    dd.innerHTML = "";
+    try {
+      const files = await invoke("list_local_models");
+      files.forEach((f) => {
+        const item = document.createElement("button");
+        item.className = "md-item" + (runningModel === f && !extProvider ? " active" : "");
+        item.innerHTML = `<span>${esc(f.replace(/\.gguf$/i, ""))}</span><span class="md-item-sub">${runningModel === f && !extProvider ? "Активна • локальный GGUF" : "Локальный GGUF"}</span>`;
+        item.onclick = async () => {
+          dd.classList.add("hidden");
+          extProvider = null;
+          localStorage.removeItem("astroai_desktop_ext_provider_v1");
+          toast("Запуск " + f + "...");
+          try {
+            await invoke("llm_start", {
+              modelFilename: f,
+              ctxSize: Number(settings.ctx),
+              threads: Number(settings.threads),
+              gpuLayers: Number(settings.gpuLayers ?? 0),
+            });
+            await refreshLlmStatus();
+            toast("Запущена: " + f);
+          } catch (e) {
+            toast("Ошибка запуска: " + (e?.message || String(e)));
+          }
+        };
+        dd.appendChild(item);
+      });
+    } catch {}
+    if (extProvider?.model) {
+      const apiItem = document.createElement("button");
+      apiItem.className = "md-item active";
+      apiItem.innerHTML = `<span>${esc(extProvider.model)}</span><span class="md-item-sub">Внешний API</span>`;
+      apiItem.onclick = () => dd.classList.add("hidden");
+      dd.appendChild(apiItem);
+    }
+    const manageBtn = document.createElement("button");
+    manageBtn.className = "md-item";
+    manageBtn.innerHTML = `<span style="color:var(--accent)">Управление моделями и квантованиями</span>`;
+    manageBtn.onclick = () => {
+      dd.classList.add("hidden");
+      openModelsModal();
+    };
+    dd.appendChild(manageBtn);
+    dd.classList.remove("hidden");
+  }
+
+  $("btn-model-dropdown").onclick = (e) => {
+    e.stopPropagation();
+    openModelDropdown();
+  };
+
+  $("btn-attach-menu").onclick = (e) => {
+    e.stopPropagation();
+    $("attach-menu").classList.toggle("hidden");
+  };
+
+  document.querySelectorAll("#attach-menu button").forEach((b) => {
+    b.onclick = () => {
+      $("attach-menu").classList.add("hidden");
+      const inp = $("file-attach-input");
+      inp.accept = b.dataset.accept || "*/*";
+      inp.value = "";
+      inp.click();
+    };
+  });
+
+  $("file-attach-input").addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])].slice(0, 6);
+    for (const f of files) {
+      const isText = f.type.startsWith("text/") || /\.(md|js|ts|py|rs|kt|java|cpp|c|h|json|xml|html|css|log|csv|txt)$/i.test(f.name);
+      if (isText && f.size <= 512 * 1024) {
+        try {
+          const content = await f.text();
+          pendingAttachments.push({ name: f.name, content: content.slice(0, 12000) });
+        } catch {
+          toast(`Не удалось прочитать ${f.name}`);
+        }
+      } else {
+        pendingAttachments.push({
+          name: f.name,
+          content: `[Прикреплённый файл: ${f.name}, размер ${(f.size / 1024).toFixed(1)} КБ, тип ${f.type || "binary"}]`,
+        });
+      }
+    }
+    renderAttachments();
+  });
+
+  $("btn-list-hf-quants").onclick = async () => {
+    const repo = $("custom-gguf-url").value.trim();
+    const box = $("hf-quants-list");
+    if (!repo) return toast("Введите репозиторий (например Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF)");
+    box.innerHTML = '<div class="muted small">Поиск квантований на Hugging Face...</div>';
+    try {
+      const list = await invoke("list_hf_gguf_files", { repoOrUrl: repo });
+      if (!list.length) {
+        box.innerHTML = '<div class="muted small">Файлы .gguf не найдены в корне репозитория</div>';
+        return;
+      }
+      box.innerHTML = "";
+      list.forEach((f) => {
+        const row = document.createElement("div");
+        row.className = "model-row";
+        row.innerHTML = `<span style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis">${esc(f.filename)}</span>`;
+        const b = document.createElement("button");
+        b.className = "icon-btn accent";
+        b.textContent = "Скачать";
+        b.dataset.dlId = f.filename;
+        b.onclick = async () => {
+          b.disabled = true;
+          b.textContent = "Загрузка...";
+          try {
+            await invoke("download_model", { id: f.filename, url: f.url, filename: f.filename });
+            b.textContent = "Готово";
+            toast("Скачано: " + f.filename);
+            await loadLocalModels();
+          } catch (err) {
+            b.disabled = false;
+            b.textContent = "Скачать";
+            toast("Ошибка: " + (err?.message || String(err)));
+          }
+        };
+        row.appendChild(b);
+        box.appendChild(row);
+      });
+    } catch (e) {
+      box.innerHTML = `<div class="muted small">Ошибка: ${esc(e?.message || String(e))}</div>`;
+    }
+  };
+
+  document.addEventListener("click", () => {
+    $("model-dropdown").classList.add("hidden");
+    $("attach-menu").classList.add("hidden");
   });
 
   renderChatList();

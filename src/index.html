@@ -13,7 +13,7 @@
         <img src="astro_logo.png" alt="astroai" class="brand-logo" />
         <div>
           <div class="brand-name">astroai</div>
-          <div class="brand-sub">Desktop 1.1.5</div>
+          <div class="brand-sub">Desktop 1.1.6</div>
         </div>
       </div>
 
@@ -35,7 +35,12 @@
         <header class="topbar">
           <div class="topbar-title">
             <span id="chat-title">Новый чат</span>
-            <span id="model-badge" class="status-text">Модель не запущена</span>
+            <div class="model-picker-wrap">
+              <button id="btn-model-dropdown" class="model-picker-btn">
+                <span id="model-badge" class="status-text">Модель не запущена</span>
+              </button>
+              <div id="model-dropdown" class="model-dropdown hidden"></div>
+            </div>
           </div>
           <div class="topbar-actions">
             <div class="mode-switch" id="mode-switch">
@@ -82,6 +87,16 @@
           <div id="drop-attachments" class="drop-attachments hidden"></div>
           <div id="at-popup" class="at-popup hidden"></div>
           <div class="composer">
+            <input id="file-attach-input" type="file" multiple class="hidden" />
+            <div class="attach-menu-wrap">
+              <button id="btn-attach-menu" class="icon-btn" title="Прикрепить файл">+</button>
+              <div id="attach-menu" class="attach-menu hidden">
+                <button data-accept=".txt,.md,.js,.ts,.py,.rs,.kt,.java,.cpp,.c,.h,.json,.xml,.html,.css,.log,.csv">Файл или код</button>
+                <button data-accept="image/*">Фото</button>
+                <button data-accept="video/*">Видео</button>
+                <button data-accept="*/*">Любой файл</button>
+              </div>
+            </div>
             <textarea id="prompt-input" rows="1" placeholder="Спросите astroai..."></textarea>
             <button id="btn-send" class="send-btn">Отправить</button>
           </div>
@@ -194,11 +209,13 @@
         </div>
       </div>
       <div class="panel">
-        <div class="panel-title">Скачать GGUF по ссылке (Hugging Face)</div>
+        <div class="panel-title">Скачать GGUF с Hugging Face (репозиторий или ссылка)</div>
         <div class="row-between">
-          <input id="custom-gguf-url" type="text" placeholder="https://huggingface.co/.../model.gguf" class="text-input flex-1" />
+          <input id="custom-gguf-url" type="text" placeholder="Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF или https://..." class="text-input flex-1" />
+          <button id="btn-list-hf-quants" class="icon-btn">Квантования</button>
           <button id="btn-dl-custom-gguf" class="btn-primary">Скачать</button>
         </div>
+        <div id="hf-quants-list" class="models-list" style="margin-top:8px"></div>
       </div>
       <div class="panel">
         <div class="row-between">

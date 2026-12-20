@@ -585,6 +585,15 @@ fn llm_start(
             let _ = prev.wait();
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        let mut kill_cmd = Command::new("taskkill");
+        kill_cmd.args(["/F", "/IM", "llama-server.exe"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_window(&mut kill_cmd);
+        let _ = kill_cmd.status();
+    }
 
     if let Ok(mut logs) = state.llm_logs.lock() {
         logs.clear();
@@ -631,6 +640,52 @@ fn llm_start(
         *m = Some(model_filename);
     }
     Ok(format!("http://127.0.0.1:{}", LLM_PORT))
+}
+
+#[derive(Serialize)]
+struct HfGgufFile {
+    filename: String,
+    url: String,
+}
+
+#[tauri::command]
+fn list_hf_gguf_files(repo_or_url: String) -> Result<Vec<HfGgufFile>, String> {
+    let raw = repo_or_url.trim().trim_end_matches('/');
+    let repo_id = if let Some(idx) = raw.find("huggingface.co/") {
+        let rest = &raw[idx + "huggingface.co/".len()..];
+        let parts: Vec<&str> = rest.split('/').collect();
+        if parts.len() >= 2 {
+            format!("{}/{}", parts[0], parts[1])
+        } else {
+            return Err("Некорректная ссылка на репозиторий Hugging Face".into());
+        }
+    } else {
+        raw.to_string()
+    };
+
+    if !repo_id.contains('/') {
+        return Err("Укажите репозиторий в формате owner/model".into());
+    }
+
+    let api_url = format!("https://huggingface.co/api/models/{}/tree/main", repo_id);
+    let resp = http_client().get(&api_url).send().map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} при запросе списка файлов", resp.status()));
+    }
+    let items: Vec<serde_json::Value> = resp.json().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for item in items {
+        if let Some(path) = item.get("path").and_then(|v| v.as_str()) {
+            if path.to_lowercase().ends_with(".gguf") {
+                out.push(HfGgufFile {
+                    filename: path.to_string(),
+                    url: format!("https://huggingface.co/{}/resolve/main/{}?download=true", repo_id, path),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.filename.cmp(&b.filename));
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1177,6 +1232,7 @@ fn main() {
             llm_start,
             llm_stop,
             llm_get_logs,
+            list_hf_gguf_files,
             take_pending_share,
             fetch_shared_item,
             check_desktop_update,
