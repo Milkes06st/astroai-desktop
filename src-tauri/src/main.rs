@@ -739,6 +739,316 @@ fn register_protocol_handler() {
 #[cfg(not(target_os = "windows"))]
 fn register_protocol_handler() {}
 
+#[derive(Serialize)]
+struct AgentEntry {
+    path: String,
+    is_dir: bool,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct AgentSearchHit {
+    path: String,
+    line: usize,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct AgentCommandOutput {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn resolve_safe_path(root: &str, rel_path: &str) -> Result<PathBuf, String> {
+    let base = fs::canonicalize(root).map_err(|e| format!("Папка проекта недоступна: {}", e))?;
+    let trimmed = rel_path.trim().trim_start_matches('/').trim_start_matches('\\');
+    let candidate = if trimmed.is_empty() || trimmed == "." {
+        base.clone()
+    } else {
+        base.join(trimmed)
+    };
+    if candidate.exists() {
+        let canon = fs::canonicalize(&candidate).map_err(|e| e.to_string())?;
+        if !canon.starts_with(&base) {
+            return Err("Доступ за пределы рабочей папки запрещён".into());
+        }
+        return Ok(canon);
+    }
+    let mut check = candidate.clone();
+    while !check.exists() {
+        if !check.pop() {
+            return Err("Некорректный путь".into());
+        }
+    }
+    let canon_parent = fs::canonicalize(&check).map_err(|e| e.to_string())?;
+    if !canon_parent.starts_with(&base) {
+        return Err("Доступ за пределы рабочей папки запрещён".into());
+    }
+    Ok(candidate)
+}
+
+fn should_skip_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "node_modules" | "target" | "build" | "dist" | "__pycache__" | ".venv" | "venv"
+    )
+}
+
+#[tauri::command]
+fn pick_workspace_dir() -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = 'Выберите рабочую папку проекта'
+$d.ShowNewFolderButton = $true
+if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }
+"#;
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-STA", "-Command", script])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        hide_window(&mut cmd);
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(s));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+fn agent_list_files(root: String, subdir: Option<String>, max_entries: Option<usize>) -> Result<Vec<AgentEntry>, String> {
+    let base = fs::canonicalize(&root).map_err(|e| format!("Папка недоступна: {}", e))?;
+    let start = resolve_safe_path(&root, subdir.as_deref().unwrap_or(""))?;
+    let limit = max_entries.unwrap_or(200).clamp(1, 500);
+    let mut stack = vec![start];
+    let mut out = Vec::new();
+
+    while let Some(dir) = stack.pop() {
+        if out.len() >= limit {
+            break;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut items: Vec<_> = entries.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for entry in items {
+            if out.len() >= limit {
+                break;
+            }
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.is_dir() && should_skip_dir(&name) {
+                continue;
+            }
+            let rel = p
+                .strip_prefix(&base)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(AgentEntry {
+                path: rel,
+                is_dir: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+            });
+            if meta.is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn agent_read_file(
+    root: String,
+    rel_path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<String, String> {
+    let p = resolve_safe_path(&root, &rel_path)?;
+    let meta = fs::metadata(&p).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        return Err("Указанный путь является папкой".into());
+    }
+    if meta.len() > 2 * 1024 * 1024 {
+        return Err("Файл больше 2 МБ".into());
+    }
+    let content = fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let lines: Vec<&str> = content.lines().collect();
+    let s = start_line.unwrap_or(1).max(1);
+    let e = end_line.unwrap_or(lines.len().min(s + 249)).min(lines.len());
+    if s > lines.len() && !lines.is_empty() {
+        return Err("Начальная строка выходит за пределы файла".into());
+    }
+    let mut out = String::new();
+    for i in s..=e {
+        if i == 0 || i > lines.len() {
+            continue;
+        }
+        out.push_str(&format!("{}: {}\n", i, lines[i - 1]));
+    }
+    if e < lines.len() {
+        out.push_str(&format!("... показано до строки {} из {}\n", e, lines.len()));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn agent_write_file(root: String, rel_path: String, content: String) -> Result<String, String> {
+    let p = resolve_safe_path(&root, &rel_path)?;
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&p, content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(format!("Записано {} байт в {}", content.len(), rel_path))
+}
+
+#[tauri::command]
+fn agent_edit_file(
+    root: String,
+    rel_path: String,
+    target: String,
+    replacement: String,
+) -> Result<String, String> {
+    let p = resolve_safe_path(&root, &rel_path)?;
+    let content = fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let count = content.matches(&target).count();
+    if count == 0 {
+        return Err("Фрагмент target не найден в файле".into());
+    }
+    if count > 1 {
+        return Err(format!("Найдено {} совпадений target, уточните контекст", count));
+    }
+    let updated = content.replacen(&target, &replacement, 1);
+    fs::write(&p, updated.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(format!("Обновлён файл {}", rel_path))
+}
+
+#[tauri::command]
+fn agent_search_text(
+    root: String,
+    query: String,
+    max_results: Option<usize>,
+) -> Result<Vec<AgentSearchHit>, String> {
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let base = fs::canonicalize(&root).map_err(|e| format!("Папка недоступна: {}", e))?;
+    let needle = query.to_lowercase();
+    let limit = max_results.unwrap_or(40).clamp(1, 100);
+    let mut stack = vec![base.clone()];
+    let mut hits = Vec::new();
+
+    while let Some(dir) = stack.pop() {
+        if hits.len() >= limit {
+            break;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            if hits.len() >= limit {
+                break;
+            }
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.is_dir() {
+                if !should_skip_dir(&name) {
+                    stack.push(p);
+                }
+                continue;
+            }
+            if meta.len() > 512 * 1024 {
+                continue;
+            }
+            let text = match fs::read_to_string(&p) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let rel = p
+                .strip_prefix(&base)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (idx, line) in text.lines().enumerate() {
+                if line.to_lowercase().contains(&needle) {
+                    hits.push(AgentSearchHit {
+                        path: rel.clone(),
+                        line: idx + 1,
+                        text: line.chars().take(180).collect(),
+                    });
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
+#[tauri::command]
+async fn agent_run_command(root: String, command: String) -> Result<AgentCommandOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cwd = fs::canonicalize(&root).map_err(|e| format!("Папка недоступна: {}", e))?;
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-Command", &command]);
+            c
+        };
+        #[cfg(not(target_os = "windows"))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", &command]);
+            c
+        };
+        cmd.current_dir(cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        hide_window(&mut cmd);
+
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        let mut stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        if stdout.len() > 16000 {
+            stdout.truncate(16000);
+            stdout.push_str("\n... вывод обрезан");
+        }
+        if stderr.len() > 8000 {
+            stderr.truncate(8000);
+            stderr.push_str("\n... вывод обрезан");
+        }
+        Ok(AgentCommandOutput {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout,
+            stderr,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     register_protocol_handler();
     let initial_share = std::env::args().skip(1).find(|a| a.starts_with("astroai://"));
@@ -766,6 +1076,13 @@ fn main() {
             fetch_shared_item,
             check_desktop_update,
             install_desktop_update,
+            pick_workspace_dir,
+            agent_list_files,
+            agent_read_file,
+            agent_write_file,
+            agent_edit_file,
+            agent_search_text,
+            agent_run_command,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {

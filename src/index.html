@@ -13,7 +13,7 @@
         <img src="astro_logo.png" alt="astroai" class="brand-logo" />
         <div>
           <div class="brand-name">astroai</div>
-          <div class="brand-sub">Desktop 1.0.6</div>
+          <div class="brand-sub">Desktop 1.1.0</div>
         </div>
       </div>
 
@@ -37,10 +37,25 @@
             <span id="model-badge" class="status-text">Модель не запущена</span>
           </div>
           <div class="topbar-actions">
+            <div class="mode-switch" id="mode-switch">
+              <button class="mode-btn active" data-mode="chat">Чат</button>
+              <button class="mode-btn" data-mode="agent">Агент</button>
+            </div>
             <button id="btn-share-chat" class="icon-btn">Поделиться</button>
             <button id="btn-topbar-chess" class="icon-btn accent">Шахматы</button>
           </div>
         </header>
+
+        <div id="workspace-bar" class="workspace-bar hidden">
+          <div class="workspace-info">
+            <span class="workspace-label">Рабочая папка</span>
+            <span id="workspace-path" class="workspace-path">Не выбрана</span>
+          </div>
+          <div class="workspace-actions">
+            <span id="agent-steps-badge" class="status-text">Чтение автоматически, запись и команды с подтверждением</span>
+            <button id="btn-pick-workspace" class="icon-btn accent">Выбрать папку</button>
+          </div>
+        </div>
 
         <div id="messages" class="messages"></div>
 

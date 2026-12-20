@@ -8,6 +8,7 @@
 
   const STORAGE_CHATS = "astroai_desktop_chats_v1";
   const STORAGE_SETTINGS = "astroai_desktop_settings_v1";
+  const STORAGE_WORKSPACE = "astroai_desktop_workspace_v1";
 
   let chats = loadJson(STORAGE_CHATS, []);
   if (!chats.length) chats = [newChatObj()];
@@ -20,6 +21,110 @@
   let runningModel = null;
   let isGenerating = false;
   let abortCtrl = null;
+  let currentMode = "chat";
+  let workspacePath = localStorage.getItem(STORAGE_WORKSPACE) || "";
+  let allowAllWriteInSession = false;
+
+  const AGENT_TOOLS = [
+    {
+      type: "function",
+      function: {
+        name: "list_files",
+        description: "Список файлов и папок внутри рабочей папки проекта",
+        parameters: {
+          type: "object",
+          properties: {
+            subdir: { type: "string", description: "Подпапка (пусто для корня)" },
+          },
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "read_file",
+        description: "Прочитать текстовый файл с нумерацией строк",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Относительный путь к файлу" },
+            start_line: { type: "number" },
+            end_line: { type: "number" },
+          },
+          required: ["path"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "search_text",
+        description: "Поиск подстроки по текстовым файлам проекта",
+        parameters: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Текст для поиска" },
+          },
+          required: ["query"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "write_file",
+        description: "Создать или полностью перезаписать файл",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            content: { type: "string" },
+          },
+          required: ["path", "content"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edit_file",
+        description: "Точечная замена уникального фрагмента target на replacement в файле",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            target: { type: "string" },
+            replacement: { type: "string" },
+          },
+          required: ["path", "target", "replacement"],
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "run_command",
+        description: "Выполнить команду PowerShell в корне рабочей папки",
+        parameters: {
+          type: "object",
+          properties: {
+            command: { type: "string" },
+          },
+          required: ["command"],
+        },
+      },
+    },
+  ];
+
+  const AGENT_SYSTEM_PROMPT = `Ты — локальный ИИ-агент astroai, работающий внутри рабочей папки пользователя.
+Отвечай кратко и по делу на языке пользователя.
+У тебя есть инструменты: list_files, read_file, search_text, write_file, edit_file, run_command.
+Правила:
+1. Сначала изучи файлы (list_files / search_text / read_file), потом вноси изменения.
+2. Предпочитай edit_file вместо полной перезаписи через write_file.
+3. Если модель не поддерживает native tool_calls, выведи вызов строго в формате:
+<tool_call>{"name":"read_file","arguments":{"path":"README.md"}}</tool_call>
+4. После выполнения задачи коротко сообщи, что изменено и проверено.`;
 
   // Chess state
   let board = new AstroEngine.Board(AstroEngine.START_FEN);
@@ -205,6 +310,241 @@
     box.scrollTop = box.scrollHeight;
   }
 
+  async function encryptSharePayload(plainJson) {
+    const keyBytes = crypto.getRandomValues(new Uint8Array(32));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
+    const enc = new TextEncoder().encode(plainJson);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, cryptoKey, enc));
+    const combined = new Uint8Array(iv.length + ct.length);
+    combined.set(iv, 0);
+    combined.set(ct, iv.length);
+    let bin = "";
+    for (let i = 0; i < combined.length; i++) bin += String.fromCharCode(combined[i]);
+    const cipherB64 = btoa(bin);
+    let kbin = "";
+    for (let i = 0; i < keyBytes.length; i++) kbin += String.fromCharCode(keyBytes[i]);
+    const keyB64Url = btoa(kbin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return { cipherB64, keyB64Url };
+  }
+
+  async function decryptSharePayload(cipherB64, keyB64Url) {
+    const pad = (s) => s + "=".repeat((4 - (s.length % 4)) % 4);
+    const keyRaw = atob(pad(keyB64Url.replace(/-/g, "+").replace(/_/g, "/")));
+    const keyBytes = Uint8Array.from(keyRaw, (c) => c.charCodeAt(0));
+    const combRaw = atob(cipherB64);
+    const combined = Uint8Array.from(combRaw, (c) => c.charCodeAt(0));
+    const iv = combined.slice(0, 12);
+    const ct = combined.slice(12);
+    const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
+    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cryptoKey, ct);
+    return new TextDecoder().decode(plainBuf);
+  }
+
+  function setMode(mode) {
+    currentMode = mode === "agent" ? "agent" : "chat";
+    document.querySelectorAll("#mode-switch .mode-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mode === currentMode);
+    });
+    $("workspace-bar").classList.toggle("hidden", currentMode !== "agent");
+    $("workspace-path").textContent = workspacePath || "Не выбрана";
+    $("prompt-input").placeholder = currentMode === "agent"
+      ? "Опишите задачу для агента..."
+      : "Спросите astroai...";
+  }
+
+  function appendToolStepCard(container, name, argSummary) {
+    const card = document.createElement("div");
+    card.className = "tool-card";
+    const head = document.createElement("div");
+    head.className = "tool-head";
+    head.innerHTML = `<span class="tool-name">${esc(name)}</span><span class="tool-arg">${esc(argSummary)}</span><span class="tool-status">Выполняется</span>`;
+    head.onclick = () => card.classList.toggle("open");
+    const body = document.createElement("div");
+    body.className = "tool-body";
+    card.append(head, body);
+    container.appendChild(card);
+    $("messages").scrollTop = $("messages").scrollHeight;
+    return {
+      setResult(statusText, cls, output) {
+        const st = head.querySelector(".tool-status");
+        st.textContent = statusText;
+        st.className = "tool-status " + (cls || "");
+        body.textContent = output || "";
+      },
+    };
+  }
+
+  function askToolPermission(name, detailText) {
+    if (allowAllWriteInSession) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const box = $("messages");
+      const card = document.createElement("div");
+      card.className = "msg-row";
+      const inner = document.createElement("div");
+      inner.className = "perm-card";
+      inner.innerHTML = `<div class="perm-title">Подтверждение действия: ${esc(name)}</div><div class="perm-detail">${esc(detailText)}</div>`;
+      const actions = document.createElement("div");
+      actions.className = "perm-actions";
+      const bAllow = document.createElement("button");
+      bAllow.className = "btn-primary";
+      bAllow.textContent = "Разрешить";
+      const bAll = document.createElement("button");
+      bAll.className = "icon-btn";
+      bAll.textContent = "Всегда в сессии";
+      const bDeny = document.createElement("button");
+      bDeny.className = "icon-btn";
+      bDeny.textContent = "Отклонить";
+      const finish = (ok, rememberAll = false) => {
+        if (rememberAll) allowAllWriteInSession = true;
+        card.remove();
+        resolve(ok);
+      };
+      bAllow.onclick = () => finish(true);
+      bAll.onclick = () => finish(true, true);
+      bDeny.onclick = () => finish(false);
+      actions.append(bAllow, bAll, bDeny);
+      inner.appendChild(actions);
+      card.appendChild(inner);
+      box.appendChild(card);
+      box.scrollTop = box.scrollHeight;
+    });
+  }
+
+  async function executeAgentTool(name, args) {
+    const needsPerm = name === "write_file" || name === "edit_file" || name === "run_command";
+    const summary = args.path || args.command || args.query || args.subdir || "";
+    const stepUi = appendToolStepCard($("messages"), name, summary);
+    if (needsPerm) {
+      const detail = name === "run_command"
+        ? args.command
+        : `${args.path}\n${args.target ? "Замена фрагмента" : `Размер: ${(args.content || "").length} байт`}`;
+      const ok = await askToolPermission(name, detail);
+      if (!ok) {
+        stepUi.setResult("Отклонено", "error", "Пользователь отклонил действие");
+        return "Действие отклонено пользователем.";
+      }
+    }
+    try {
+      let resText = "";
+      if (name === "list_files") {
+        const items = await invoke("agent_list_files", { root: workspacePath, subdir: args.subdir || "" });
+        resText = items.map((x) => `${x.is_dir ? "[dir] " : ""}${x.path}${x.is_dir ? "" : ` (${x.size} B)`}`).join("\n") || "Папка пуста";
+      } else if (name === "read_file") {
+        resText = await invoke("agent_read_file", {
+          root: workspacePath,
+          relPath: args.path || "",
+          startLine: args.start_line ? Number(args.start_line) : null,
+          endLine: args.end_line ? Number(args.end_line) : null,
+        });
+      } else if (name === "search_text") {
+        const hits = await invoke("agent_search_text", { root: workspacePath, query: args.query || "" });
+        resText = hits.map((h) => `${h.path}:${h.line}: ${h.text}`).join("\n") || "Совпадений не найдено";
+      } else if (name === "write_file") {
+        resText = await invoke("agent_write_file", { root: workspacePath, relPath: args.path || "", content: args.content ?? "" });
+      } else if (name === "edit_file") {
+        resText = await invoke("agent_edit_file", {
+          root: workspacePath,
+          relPath: args.path || "",
+          target: args.target ?? "",
+          replacement: args.replacement ?? "",
+        });
+      } else if (name === "run_command") {
+        const out = await invoke("agent_run_command", { root: workspacePath, command: args.command || "" });
+        resText = `Exit code: ${out.exit_code}\n${out.stdout}${out.stderr ? `\nSTDERR:\n${out.stderr}` : ""}`.trim();
+      } else {
+        throw new Error(`Неизвестный инструмент: ${name}`);
+      }
+      stepUi.setResult("Готово", "done", resText);
+      return resText;
+    } catch (e) {
+      const msg = e?.message || String(e);
+      stepUi.setResult("Ошибка", "error", msg);
+      return `Ошибка инструмента ${name}: ${msg}`;
+    }
+  }
+
+  function parseInlineToolCalls(text) {
+    const calls = [];
+    const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      try {
+        const obj = JSON.parse(m[1]);
+        if (obj && obj.name) calls.push({ name: obj.name, arguments: obj.arguments || obj.args || {} });
+      } catch {}
+    }
+    return calls;
+  }
+
+  async function sendAgentTask(chat, userText) {
+    const aiMsg = { isUser: false, text: "" };
+    chat.messages.push(aiMsg);
+    saveJson(STORAGE_CHATS, chats);
+    renderChatList();
+    renderMessages();
+
+    const conversation = [
+      { role: "system", content: AGENT_SYSTEM_PROMPT },
+      ...chat.messages.slice(0, -1).map((m) => ({
+        role: m.isUser ? "user" : "assistant",
+        content: m.isUser ? m.text : m.text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\|channel>thought[\s\S]*?<channel\|>/gi, "").trim(),
+      })),
+    ];
+
+    for (let step = 0; step < 12; step++) {
+      $("status-line").textContent = `Агент: шаг ${step + 1}/12...`;
+      const resp = await fetch(`${llmEndpoint}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: abortCtrl.signal,
+        body: JSON.stringify({
+          messages: conversation,
+          tools: AGENT_TOOLS,
+          stream: false,
+          temperature: Math.min(Number(settings.temp), 0.4),
+          max_tokens: Number(settings.maxTokens),
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const msg = data.choices?.[0]?.message || {};
+      const content = msg.content || "";
+      const nativeCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+      const parsedInline = nativeCalls.length ? [] : parseInlineToolCalls(content);
+
+      const cleanText = content.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim();
+      if (cleanText) {
+        aiMsg.text = aiMsg.text ? `${aiMsg.text}\n\n${cleanText}` : cleanText;
+        renderMessages();
+      }
+
+      if (!nativeCalls.length && !parsedInline.length) {
+        break;
+      }
+
+      if (nativeCalls.length) {
+        conversation.push({ role: "assistant", content: msg.content || null, tool_calls: nativeCalls });
+        for (const tc of nativeCalls) {
+          let args = {};
+          try { args = JSON.parse(tc.function?.arguments || "{}"); } catch {}
+          const result = await executeAgentTool(tc.function?.name || "", args);
+          conversation.push({ role: "tool", tool_call_id: tc.id, content: result });
+        }
+      } else {
+        conversation.push({ role: "assistant", content });
+        const results = [];
+        for (const tc of parsedInline) {
+          const result = await executeAgentTool(tc.name, tc.arguments);
+          results.push(`Результат ${tc.name}:\n${result}`);
+        }
+        conversation.push({ role: "user", content: results.join("\n\n") });
+      }
+    }
+    saveJson(STORAGE_CHATS, chats);
+    $("status-line").textContent = "";
+  }
+
   async function sendPrompt() {
     if (isGenerating) {
       abortCtrl?.abort();
@@ -218,21 +558,38 @@
       openModelsModal();
       return;
     }
+    if (currentMode === "agent" && !workspacePath) {
+      toast("Сначала выберите рабочую папку проекта");
+      return;
+    }
 
     input.value = "";
     const chat = activeChat();
     if (!chat.messages.length) chat.title = text.slice(0, 42);
     chat.messages.push({ isUser: true, text });
+    isGenerating = true;
+    $("btn-send").textContent = "Стоп";
+    abortCtrl = new AbortController();
+
+    if (currentMode === "agent") {
+      try {
+        await sendAgentTask(chat, text);
+      } catch (e) {
+        if (e.name !== "AbortError") toast("Ошибка агента: " + (e?.message || String(e)));
+        $("status-line").textContent = "";
+      } finally {
+        isGenerating = false;
+        $("btn-send").textContent = "Отправить";
+      }
+      return;
+    }
+
     const aiMsg = { isUser: false, text: "" };
     chat.messages.push(aiMsg);
     saveJson(STORAGE_CHATS, chats);
     renderChatList();
     renderMessages();
-
-    isGenerating = true;
-    $("btn-send").textContent = "Стоп";
     $("status-line").textContent = "Генерация...";
-    abortCtrl = new AbortController();
 
     try {
       const apiMsgs = chat.messages.slice(0, -1).map((m) => ({
@@ -292,16 +649,19 @@
     const chat = activeChat();
     if (!chat.messages.length) return toast("Чат пуст");
     try {
+      const plain = JSON.stringify({
+        title: chat.title,
+        modelName: runningModel || "astroai",
+        messages: chat.messages.filter((m) => m.text.trim()),
+      });
+      const { cipherB64, keyB64Url } = await encryptSharePayload(plain);
       const res = await invoke("share_payload", {
-        jsonStr: JSON.stringify({
-          title: chat.title,
-          modelName: runningModel || "astroai",
-          messages: chat.messages.filter((m) => m.text.trim()),
-        }),
+        jsonStr: JSON.stringify({ v: 2, cipher: cipherB64 }),
       });
       const obj = JSON.parse(res);
-      await navigator.clipboard.writeText(obj.url);
-      toast("Ссылка скопирована: " + obj.url);
+      const url = `${obj.url}#${keyB64Url}`;
+      await navigator.clipboard.writeText(url);
+      toast("Зашифрованная E2EE ссылка скопирована");
     } catch (e) {
       toast("Ошибка шаринга: " + (e?.message || String(e)));
     }
@@ -855,10 +1215,15 @@
     try {
       const url = await invoke("take_pending_share");
       if (!url) return;
-      const m = url.match(/astroai:\/\/share\/([a-zA-Z0-9_-]{6,64})/);
+      const m = url.match(/astroai:\/\/share\/([a-zA-Z0-9_-]{6,64})(?:#([a-zA-Z0-9_-]+))?/);
       if (!m) return;
       const raw = await invoke("fetch_shared_item", { shareId: m[1] });
-      const data = JSON.parse(raw);
+      let data = JSON.parse(raw);
+      if (data.v === 2 && data.cipher) {
+        if (!m[2]) return toast("Отсутствует ключ расшифровки E2EE");
+        const plain = await decryptSharePayload(data.cipher, m[2]);
+        data = JSON.parse(plain);
+      }
       if (data.type === "chess" && Array.isArray(data.moves)) {
         showView("chess");
         playerIsWhite = data.playerIsWhite !== false;
@@ -892,6 +1257,24 @@
       toast("Не удалось открыть ссылку: " + (e?.message || String(e)));
     }
   }
+
+  document.querySelectorAll("#mode-switch .mode-btn").forEach((b) => {
+    b.onclick = () => setMode(b.dataset.mode);
+  });
+  $("btn-pick-workspace").onclick = async () => {
+    try {
+      const dir = await invoke("pick_workspace_dir");
+      if (dir) {
+        workspacePath = dir;
+        allowAllWriteInSession = false;
+        localStorage.setItem(STORAGE_WORKSPACE, dir);
+        $("workspace-path").textContent = dir;
+        toast("Рабочая папка выбрана");
+      }
+    } catch (e) {
+      toast("Ошибка выбора папки: " + (e?.message || String(e)));
+    }
+  };
 
   renderChatList();
   renderMessages();
