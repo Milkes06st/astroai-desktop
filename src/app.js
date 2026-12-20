@@ -278,7 +278,7 @@
       $("status-line").textContent = "";
     } catch (e) {
       if (e.name !== "AbortError") {
-        aiMsg.text = `Ошибка генерации: ${e.message}`;
+        aiMsg.text = `Ошибка генерации: ${(e?.message || String(e))}`;
         renderMessages();
       }
       $("status-line").textContent = "";
@@ -303,7 +303,7 @@
       await navigator.clipboard.writeText(obj.url);
       toast("Ссылка скопирована: " + obj.url);
     } catch (e) {
-      toast("Ошибка шаринга: " + e.message);
+      toast("Ошибка шаринга: " + (e?.message || String(e)));
     }
   }
 
@@ -376,7 +376,7 @@
         box.appendChild(row);
       });
     } catch (e) {
-      box.innerHTML = `<div class="muted small">${esc(e.message)}</div>`;
+      box.innerHTML = `<div class="muted small">${esc((e?.message || String(e)))}</div>`;
     }
   }
 
@@ -405,7 +405,7 @@
             dlBtn.textContent = "Готово";
             await loadLocalModels();
           } catch (e) {
-            toast("Ошибка загрузки: " + e.message);
+            toast("Ошибка загрузки: " + (e?.message || String(e)));
             dlBtn.disabled = false;
             dlBtn.textContent = "Скачать";
           }
@@ -415,7 +415,7 @@
         box.appendChild(row);
       });
     } catch (e) {
-      box.innerHTML = `<div class="muted small">Не удалось загрузить каталог: ${esc(e.message)}</div>`;
+      box.innerHTML = `<div class="muted small">Не удалось загрузить каталог: ${esc((e?.message || String(e)))}</div>`;
     }
   }
 
@@ -707,7 +707,7 @@
       await navigator.clipboard.writeText(obj.url);
       toast("Ссылка на партию скопирована!");
     } catch (e) {
-      toast("Ошибка шаринга: " + e.message);
+      toast("Ошибка шаринга: " + (e?.message || String(e)));
     }
   }
 
@@ -735,7 +735,7 @@
       toast("llama-server.exe установлен");
       await refreshLlmStatus();
     } catch (e) {
-      toast("Ошибка установки: " + e.message);
+      toast("Ошибка установки: " + (e?.message || String(e)));
     } finally {
       $("btn-install-llm").disabled = false;
     }
@@ -842,7 +842,7 @@
             assetName: info.asset_name,
           });
         } catch (e) {
-          toast("Ошибка обновления: " + e.message);
+          toast("Ошибка обновления: " + (e?.message || String(e)));
           $("btn-do-update").disabled = false;
           $("btn-do-update").textContent = "Обновить";
         }
@@ -889,7 +889,7 @@
         toast("Этот чат зашифрован E2EE — откройте его в браузере или на Android");
       }
     } catch (e) {
-      toast("Не удалось открыть ссылку: " + e.message);
+      toast("Не удалось открыть ссылку: " + (e?.message || String(e)));
     }
   }
 

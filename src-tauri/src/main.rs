@@ -488,27 +488,31 @@ async fn llm_install(app: AppHandle, backend: Option<String>) -> Result<(), Stri
             .build()
             .map_err(|e| e.to_string())?;
 
-        let rel: GhRelease = client
-            .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        let releases: Vec<GhRelease> = client
+            .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
             .send()
             .map_err(|e| e.to_string())?
             .json()
             .map_err(|e| e.to_string())?;
 
         let want_cpu = backend.as_deref() == Some("cpu");
-        let asset = if want_cpu {
-            rel.assets
-                .iter()
-                .find(|a| a.name.contains("bin-win-cpu-x64.zip") || a.name.contains("bin-win-avx2-x64.zip"))
-                .or_else(|| rel.assets.iter().find(|a| a.name.contains("bin-win-x64.zip")))
-        } else {
-            rel.assets
-                .iter()
-                .find(|a| a.name.contains("bin-win-vulkan-x64.zip"))
-                .or_else(|| rel.assets.iter().find(|a| a.name.contains("bin-win-cpu-x64.zip")))
-                .or_else(|| rel.assets.iter().find(|a| a.name.contains("bin-win-x64.zip")))
-        }
-        .ok_or("Не найден Windows-архив llama.cpp в последнем релизе")?;
+        let asset = releases
+            .iter()
+            .flat_map(|r| r.assets.iter())
+            .find(|a| {
+                if want_cpu {
+                    a.name.contains("bin-win-cpu-x64.zip") || a.name.contains("bin-win-avx2-x64.zip")
+                } else {
+                    a.name.contains("bin-win-vulkan-x64.zip")
+                }
+            })
+            .or_else(|| {
+                releases
+                    .iter()
+                    .flat_map(|r| r.assets.iter())
+                    .find(|a| a.name.contains("bin-win-cpu-x64.zip") || a.name.contains("bin-win-x64.zip"))
+            })
+            .ok_or("Не найден Windows-архив llama.cpp в последних релизах")?;
 
         let _ = app.emit(
             "llm-install-progress",
