@@ -98,7 +98,7 @@
     if (mThink) {
       const th = mThink[1].trim();
       if (th) {
-        thinkHtml = `<div class="think-card"><div class="think-head" onclick="this.parentElement.classList.toggle('open')"><span>Мысли модели</span><span>▼</span></div><div class="think-body">${esc(th)}</div></div>`;
+        thinkHtml = `<div class="think-card"><div class="think-head" onclick="this.parentElement.classList.toggle('open')"><span>Мысли модели</span><span>Показать</span></div><div class="think-body">${esc(th)}</div></div>`;
       }
       src = src
         .replace(/<think>[\s\S]*?(?:<\/think>|$)/i, "")
@@ -158,7 +158,7 @@
       if (chats.length > 1) {
         const del = document.createElement("span");
         del.className = "chat-del";
-        del.textContent = "✕";
+        del.textContent = "Удалить";
         del.onclick = (e) => {
           e.stopPropagation();
           chats = chats.filter((x) => x.id !== c.id);
@@ -182,7 +182,7 @@
       box.innerHTML = `<div style="margin:auto;text-align:center;color:#A1A1AA">
         <img src="astro_logo.png" style="width:52px;height:52px;border-radius:50%;margin-bottom:10px" />
         <div style="font-size:18px;font-weight:600;color:#F4F0F5;margin-bottom:6px">astroai Desktop</div>
-        <div style="font-size:13px">Выберите GGUF-модель в «Модели (GGUF)» или сыграйте в шахматы с Astro Gambit 1 ♞</div>
+        <div style="font-size:13px">Выберите GGUF-модель в разделе «Модели» или откройте «Шахматы»</div>
       </div>`;
       return;
     }
@@ -230,7 +230,7 @@
     renderMessages();
 
     isGenerating = true;
-    $("btn-send").textContent = "■";
+    $("btn-send").textContent = "Стоп";
     $("status-line").textContent = "Генерация...";
     abortCtrl = new AbortController();
 
@@ -284,7 +284,7 @@
       $("status-line").textContent = "";
     } finally {
       isGenerating = false;
-      $("btn-send").textContent = "↑";
+      $("btn-send").textContent = "Отправить";
     }
   }
 
@@ -318,7 +318,7 @@
         : "llama-server.exe не установлен";
       $("btn-install-llm").textContent = st.installed ? "Обновить движок" : "Установить движок";
       $("model-badge").textContent = runningModel || "Модель не запущена";
-      $("model-badge").classList.toggle("gold", !!runningModel);
+      $("model-badge").classList.toggle("accent", !!runningModel);
     } catch {}
   }
 
