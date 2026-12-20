@@ -13,7 +13,7 @@
   if (!chats.length) chats = [newChatObj()];
   let activeChatId = chats[0].id;
   let settings = Object.assign(
-    { temp: 0.7, maxTokens: 1024, ctx: 8192, threads: 4, thinking: true },
+    { temp: 0.7, maxTokens: 1024, ctx: 8192, threads: 4, gpuLayers: 20, backend: "vulkan", thinking: true },
     loadJson(STORAGE_SETTINGS, {})
   );
   let llmEndpoint = "http://127.0.0.1:18432";
@@ -354,7 +354,12 @@
             await invoke("llm_stop");
           } else {
             toast("Запуск модели...");
-            await invoke("llm_start", { modelFilename: f, ctxSize: Number(settings.ctx), threads: Number(settings.threads) });
+            await invoke("llm_start", {
+              modelFilename: f,
+              ctxSize: Number(settings.ctx),
+              threads: Number(settings.threads),
+              gpuLayers: Number(settings.gpuLayers ?? 0),
+            });
           }
           await refreshLlmStatus();
           await loadLocalModels();
@@ -726,7 +731,7 @@
   $("btn-install-llm").onclick = async () => {
     $("btn-install-llm").disabled = true;
     try {
-      await invoke("llm_install");
+      await invoke("llm_install", { backend: settings.backend || "vulkan" });
       toast("llama-server.exe установлен");
       await refreshLlmStatus();
     } catch (e) {
@@ -736,11 +741,22 @@
     }
   };
 
+  document.querySelectorAll("#backend-chips .chip").forEach((b) => {
+    b.classList.toggle("active", b.dataset.backend === (settings.backend || "vulkan"));
+    b.onclick = () => {
+      document.querySelectorAll("#backend-chips .chip").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      settings.backend = b.dataset.backend;
+      saveJson(STORAGE_SETTINGS, settings);
+    };
+  });
+
   $("btn-settings").onclick = () => {
     $("set-temp").value = settings.temp;
     $("set-max-tokens").value = settings.maxTokens;
     $("set-ctx").value = settings.ctx;
     $("set-threads").value = settings.threads;
+    $("set-gpu-layers").value = settings.gpuLayers ?? 20;
     $("set-thinking").checked = settings.thinking;
     $("modal-settings").classList.remove("hidden");
   };
@@ -750,6 +766,8 @@
       maxTokens: Number($("set-max-tokens").value) || 1024,
       ctx: Number($("set-ctx").value) || 8192,
       threads: Number($("set-threads").value) || 4,
+      gpuLayers: Math.max(0, Number($("set-gpu-layers").value) || 0),
+      backend: settings.backend || "vulkan",
       thinking: $("set-thinking").checked,
     };
     saveJson(STORAGE_SETTINGS, settings);

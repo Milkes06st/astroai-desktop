@@ -463,10 +463,10 @@ fn llm_status(state: State<'_, AppState>) -> LlmStatus {
 }
 
 #[tauri::command]
-async fn llm_install(app: AppHandle) -> Result<(), String> {
+async fn llm_install(app: AppHandle, backend: Option<String>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let client = reqwest::blocking::Client::builder()
-            .user_agent("AstroAI-Desktop/1.0.0")
+            .user_agent("AstroAI-Desktop/1.0.4")
             .timeout(std::time::Duration::from_secs(300))
             .build()
             .map_err(|e| e.to_string())?;
@@ -478,12 +478,20 @@ async fn llm_install(app: AppHandle) -> Result<(), String> {
             .json()
             .map_err(|e| e.to_string())?;
 
-        let asset = rel
-            .assets
-            .iter()
-            .find(|a| a.name.contains("bin-win-cpu-x64.zip") || a.name.contains("bin-win-avx2-x64.zip"))
-            .or_else(|| rel.assets.iter().find(|a| a.name.contains("bin-win-x64.zip")))
-            .ok_or("Не найден Windows-архив llama.cpp в последнем релизе")?;
+        let want_cpu = backend.as_deref() == Some("cpu");
+        let asset = if want_cpu {
+            rel.assets
+                .iter()
+                .find(|a| a.name.contains("bin-win-cpu-x64.zip") || a.name.contains("bin-win-avx2-x64.zip"))
+                .or_else(|| rel.assets.iter().find(|a| a.name.contains("bin-win-x64.zip")))
+        } else {
+            rel.assets
+                .iter()
+                .find(|a| a.name.contains("bin-win-vulkan-x64.zip"))
+                .or_else(|| rel.assets.iter().find(|a| a.name.contains("bin-win-cpu-x64.zip")))
+                .or_else(|| rel.assets.iter().find(|a| a.name.contains("bin-win-x64.zip")))
+        }
+        .ok_or("Не найден Windows-архив llama.cpp в последнем релизе")?;
 
         let _ = app.emit(
             "llm-install-progress",
@@ -526,6 +534,7 @@ fn llm_start(
     model_filename: String,
     ctx_size: u32,
     threads: u32,
+    gpu_layers: Option<u32>,
 ) -> Result<String, String> {
     let exe_name = if cfg!(target_os = "windows") {
         "llama-server.exe"
@@ -552,6 +561,7 @@ fn llm_start(
         }
     }
 
+    let ngl = gpu_layers.unwrap_or(0).min(999);
     let mut cmd = Command::new(&bin);
     cmd.arg("-m")
         .arg(&model_path)
@@ -563,6 +573,8 @@ fn llm_start(
         .arg(ctx_size.clamp(1024, 32768).to_string())
         .arg("-t")
         .arg(threads.clamp(1, 32).to_string())
+        .arg("-ngl")
+        .arg(ngl.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     hide_window(&mut cmd);
