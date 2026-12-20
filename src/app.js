@@ -353,6 +353,28 @@
       : "Спросите astroai...";
   }
 
+  function buildDiffElement(oldText, newText) {
+    const box = document.createElement("div");
+    box.className = "diff-box";
+    const oldLines = String(oldText || "").split("\n").slice(0, 40);
+    const newLines = String(newText || "").split("\n").slice(0, 40);
+    oldLines.forEach((ln) => {
+      if (oldText !== "") {
+        const d = document.createElement("div");
+        d.className = "diff-line del";
+        d.textContent = "- " + ln;
+        box.appendChild(d);
+      }
+    });
+    newLines.forEach((ln) => {
+      const d = document.createElement("div");
+      d.className = "diff-line add";
+      d.textContent = "+ " + ln;
+      box.appendChild(d);
+    });
+    return box;
+  }
+
   function appendToolStepCard(container, name, argSummary) {
     const card = document.createElement("div");
     card.className = "tool-card";
@@ -366,16 +388,36 @@
     container.appendChild(card);
     $("messages").scrollTop = $("messages").scrollHeight;
     return {
-      setResult(statusText, cls, output) {
+      setResult(statusText, cls, output, onRevert) {
         const st = head.querySelector(".tool-status");
         st.textContent = statusText;
         st.className = "tool-status " + (cls || "");
         body.textContent = output || "";
+        if (onRevert) {
+          const btn = document.createElement("button");
+          btn.className = "tool-revert";
+          btn.textContent = "Откатить изменение";
+          btn.onclick = async () => {
+            btn.disabled = true;
+            btn.textContent = "Откат...";
+            try {
+              await onRevert();
+              st.textContent = "Откачено";
+              btn.remove();
+            } catch (e) {
+              btn.disabled = false;
+              btn.textContent = "Откатить изменение";
+              toast("Ошибка отката: " + (e?.message || String(e)));
+            }
+          };
+          body.appendChild(document.createElement("br"));
+          body.appendChild(btn);
+        }
       },
     };
   }
 
-  function askToolPermission(name, detailText) {
+  function askToolPermission(name, detailText, diffEl) {
     if (allowAllWriteInSession) return Promise.resolve(true);
     return new Promise((resolve) => {
       const box = $("messages");
@@ -383,7 +425,18 @@
       card.className = "msg-row";
       const inner = document.createElement("div");
       inner.className = "perm-card";
-      inner.innerHTML = `<div class="perm-title">Подтверждение действия: ${esc(name)}</div><div class="perm-detail">${esc(detailText)}</div>`;
+      inner.innerHTML = `<div class="perm-title">Подтверждение действия: ${esc(name)}</div>`;
+      if (diffEl) {
+        const pathLine = document.createElement("div");
+        pathLine.className = "muted small";
+        pathLine.textContent = detailText;
+        inner.append(pathLine, diffEl);
+      } else {
+        const det = document.createElement("div");
+        det.className = "perm-detail";
+        det.textContent = detailText;
+        inner.appendChild(det);
+      }
       const actions = document.createElement("div");
       actions.className = "perm-actions";
       const bAllow = document.createElement("button");
@@ -415,18 +468,42 @@
     const needsPerm = name === "write_file" || name === "edit_file" || name === "run_command";
     const summary = args.path || args.command || args.query || args.subdir || "";
     const stepUi = appendToolStepCard($("messages"), name, summary);
+    let backupContent = null;
     if (needsPerm) {
-      const detail = name === "run_command"
-        ? args.command
-        : `${args.path}\n${args.target ? "Замена фрагмента" : `Размер: ${(args.content || "").length} байт`}`;
-      const ok = await askToolPermission(name, detail);
+      let diffEl = null;
+      let detail = args.command || args.path || "";
+      if (name === "edit_file") {
+        diffEl = buildDiffElement(args.target || "", args.replacement || "");
+      } else if (name === "write_file") {
+        diffEl = buildDiffElement("", args.content || "");
+      }
+      const ok = await askToolPermission(name, detail, diffEl);
       if (!ok) {
         stepUi.setResult("Отклонено", "error", "Пользователь отклонил действие");
         return "Действие отклонено пользователем.";
       }
+      if (name === "edit_file" || name === "write_file") {
+        try {
+          const rawBackup = await invoke("agent_read_file", {
+            root: workspacePath,
+            relPath: args.path || "",
+            startLine: 1,
+            endLine: 5000,
+          });
+          backupContent = rawBackup
+            .replace(/\n\.\.\. показано до строки.*$/m, "")
+            .split("\n")
+            .filter((l) => /^\d+: /.test(l))
+            .map((l) => l.replace(/^\d+: /, ""))
+            .join("\n");
+        } catch {
+          backupContent = null;
+        }
+      }
     }
     try {
       let resText = "";
+      let revertFn = null;
       if (name === "list_files") {
         const items = await invoke("agent_list_files", { root: workspacePath, subdir: args.subdir || "" });
         resText = items.map((x) => `${x.is_dir ? "[dir] " : ""}${x.path}${x.is_dir ? "" : ` (${x.size} B)`}`).join("\n") || "Папка пуста";
@@ -442,6 +519,14 @@
         resText = hits.map((h) => `${h.path}:${h.line}: ${h.text}`).join("\n") || "Совпадений не найдено";
       } else if (name === "write_file") {
         resText = await invoke("agent_write_file", { root: workspacePath, relPath: args.path || "", content: args.content ?? "" });
+        if (backupContent !== null) {
+          const saved = backupContent;
+          const rel = args.path || "";
+          revertFn = async () => {
+            await invoke("agent_write_file", { root: workspacePath, relPath: rel, content: saved });
+            toast(`Откачен файл ${rel}`);
+          };
+        }
       } else if (name === "edit_file") {
         resText = await invoke("agent_edit_file", {
           root: workspacePath,
@@ -449,13 +534,20 @@
           target: args.target ?? "",
           replacement: args.replacement ?? "",
         });
+        const rel = args.path || "";
+        const oldT = args.target ?? "";
+        const newT = args.replacement ?? "";
+        revertFn = async () => {
+          await invoke("agent_edit_file", { root: workspacePath, relPath: rel, target: newT, replacement: oldT });
+          toast(`Откачен файл ${rel}`);
+        };
       } else if (name === "run_command") {
         const out = await invoke("agent_run_command", { root: workspacePath, command: args.command || "" });
         resText = `Exit code: ${out.exit_code}\n${out.stdout}${out.stderr ? `\nSTDERR:\n${out.stderr}` : ""}`.trim();
       } else {
         throw new Error(`Неизвестный инструмент: ${name}`);
       }
-      stepUi.setResult("Готово", "done", resText);
+      stepUi.setResult("Готово", "done", resText, revertFn);
       return resText;
     } catch (e) {
       const msg = e?.message || String(e);
@@ -477,6 +569,30 @@
     return calls;
   }
 
+  async function expandFileMentions(text) {
+    const matches = [...text.matchAll(/@([a-zA-Z0-9_.\-/\\]+)/g)].slice(0, 4);
+    if (!matches.length) return text;
+    const extras = [];
+    for (const m of matches) {
+      const rel = m[1];
+      try {
+        const content = await invoke("agent_read_file", { root: workspacePath, relPath: rel, startLine: 1, endLine: 200 });
+        extras.push(`Файл ${rel}:\n${content}`);
+      } catch {}
+    }
+    return extras.length ? `${text}\n\n${extras.join("\n\n")}` : text;
+  }
+
+  function compactConversation(conv) {
+    if (conv.length <= 6) return;
+    for (let i = 1; i < conv.length - 4; i++) {
+      const msg = conv[i];
+      if ((msg.role === "tool" || msg.role === "user") && typeof msg.content === "string" && msg.content.length > 1600) {
+        msg.content = msg.content.slice(0, 900) + "\n... вывод сокращён для экономии контекста";
+      }
+    }
+  }
+
   async function sendAgentTask(chat, userText) {
     const aiMsg = { isUser: false, text: "" };
     chat.messages.push(aiMsg);
@@ -484,16 +600,30 @@
     renderChatList();
     renderMessages();
 
+    let projectMap = "";
+    try {
+      const top = await invoke("agent_list_files", { root: workspacePath, subdir: "", maxEntries: 60 });
+      if (top.length) {
+        projectMap = "\n\nСтруктура рабочей папки:\n" + top.map((x) => `${x.is_dir ? "[dir] " : ""}${x.path}`).join("\n");
+      }
+    } catch {}
+
+    const expandedUser = await expandFileMentions(userText);
+    const historyMsgs = chat.messages.slice(0, -1).map((m, idx, arr) => ({
+      role: m.isUser ? "user" : "assistant",
+      content: m.isUser
+        ? (idx === arr.length - 1 ? expandedUser : m.text)
+        : m.text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\|channel>thought[\s\S]*?<channel\|>/gi, "").trim(),
+    }));
+
     const conversation = [
-      { role: "system", content: AGENT_SYSTEM_PROMPT },
-      ...chat.messages.slice(0, -1).map((m) => ({
-        role: m.isUser ? "user" : "assistant",
-        content: m.isUser ? m.text : m.text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\|channel>thought[\s\S]*?<channel\|>/gi, "").trim(),
-      })),
+      { role: "system", content: AGENT_SYSTEM_PROMPT + projectMap },
+      ...historyMsgs,
     ];
 
     for (let step = 0; step < 12; step++) {
-      $("status-line").textContent = `Агент: шаг ${step + 1}/12...`;
+      compactConversation(conversation);
+      $("status-line").textContent = `Агент: шаг ${step + 1}/12`;
       const resp = await fetch(`${llmEndpoint}/v1/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -501,38 +631,77 @@
         body: JSON.stringify({
           messages: conversation,
           tools: AGENT_TOOLS,
-          stream: false,
+          stream: true,
           temperature: Math.min(Number(settings.temp), 0.4),
           max_tokens: Number(settings.maxTokens),
         }),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json();
-      const msg = data.choices?.[0]?.message || {};
-      const content = msg.content || "";
-      const nativeCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-      const parsedInline = nativeCalls.length ? [] : parseInlineToolCalls(content);
 
-      const cleanText = content.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim();
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let stepText = "";
+      const baseText = aiMsg.text ? `${aiMsg.text}\n\n` : "";
+      const tcMap = new Map();
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop();
+        for (const ln of lines) {
+          if (!ln.startsWith("data:")) continue;
+          const payload = ln.slice(5).trim();
+          if (payload === "[DONE]") break;
+          try {
+            const obj = JSON.parse(payload);
+            const delta = obj.choices?.[0]?.delta || {};
+            if (delta.content) {
+              stepText += delta.content;
+              const visible = stepText.replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, "").trim();
+              if (visible) {
+                aiMsg.text = baseText + visible;
+                renderMessages();
+              }
+            }
+            if (Array.isArray(delta.tool_calls)) {
+              for (const dt of delta.tool_calls) {
+                const idx = dt.index ?? 0;
+                if (!tcMap.has(idx)) {
+                  tcMap.set(idx, { id: dt.id || `call_${idx}`, type: "function", function: { name: "", arguments: "" } });
+                }
+                const entry = tcMap.get(idx);
+                if (dt.id) entry.id = dt.id;
+                if (dt.function?.name) entry.function.name += dt.function.name;
+                if (dt.function?.arguments) entry.function.arguments += dt.function.arguments;
+              }
+            }
+          } catch {}
+        }
+      }
+
+      const nativeCalls = [...tcMap.values()].filter((x) => x.function.name);
+      const parsedInline = nativeCalls.length ? [] : parseInlineToolCalls(stepText);
+      const cleanText = stepText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim();
       if (cleanText) {
-        aiMsg.text = aiMsg.text ? `${aiMsg.text}\n\n${cleanText}` : cleanText;
+        aiMsg.text = baseText + cleanText;
         renderMessages();
       }
 
-      if (!nativeCalls.length && !parsedInline.length) {
-        break;
-      }
+      if (!nativeCalls.length && !parsedInline.length) break;
 
       if (nativeCalls.length) {
-        conversation.push({ role: "assistant", content: msg.content || null, tool_calls: nativeCalls });
+        conversation.push({ role: "assistant", content: cleanText || null, tool_calls: nativeCalls });
         for (const tc of nativeCalls) {
           let args = {};
-          try { args = JSON.parse(tc.function?.arguments || "{}"); } catch {}
-          const result = await executeAgentTool(tc.function?.name || "", args);
+          try { args = JSON.parse(tc.function.arguments || "{}"); } catch {}
+          const result = await executeAgentTool(tc.function.name, args);
           conversation.push({ role: "tool", tool_call_id: tc.id, content: result });
         }
       } else {
-        conversation.push({ role: "assistant", content });
+        conversation.push({ role: "assistant", content: stepText });
         const results = [];
         for (const tc of parsedInline) {
           const result = await executeAgentTool(tc.name, tc.arguments);
@@ -1273,6 +1442,34 @@
       }
     } catch (e) {
       toast("Ошибка выбора папки: " + (e?.message || String(e)));
+    }
+  };
+
+  async function refreshLlmLogs() {
+    try {
+      const txt = await invoke("llm_get_logs");
+      $("llm-logs-box").textContent = txt.trim() || "Нет записей";
+    } catch {}
+  }
+
+  $("btn-refresh-logs").onclick = refreshLlmLogs;
+  $("btn-dl-custom-gguf").onclick = async () => {
+    const url = $("custom-gguf-url").value.trim();
+    if (!url || !url.startsWith("https://")) return toast("Укажите корректную HTTPS ссылку на GGUF");
+    const fname = url.split("/").pop().split("?")[0] || "custom-model.gguf";
+    const btn = $("btn-dl-custom-gguf");
+    btn.disabled = true;
+    btn.textContent = "Загрузка...";
+    try {
+      await invoke("download_model", { id: "custom", url, filename: fname.endsWith(".gguf") ? fname : `${fname}.gguf` });
+      toast("Скачано: " + fname);
+      $("custom-gguf-url").value = "";
+      await loadLocalModels();
+    } catch (e) {
+      toast("Ошибка загрузки: " + (e?.message || String(e)));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Скачать";
     }
   };
 

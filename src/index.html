@@ -13,7 +13,7 @@
         <img src="astro_logo.png" alt="astroai" class="brand-logo" />
         <div>
           <div class="brand-name">astroai</div>
-          <div class="brand-sub">Desktop 1.1.0</div>
+          <div class="brand-sub">Desktop 1.1.1</div>
         </div>
       </div>
 
@@ -150,6 +150,20 @@
       <div class="panel">
         <div class="panel-title">Локальные модели</div>
         <div id="local-models-list" class="models-list"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-title">Скачать GGUF по ссылке (Hugging Face)</div>
+        <div class="row-between">
+          <input id="custom-gguf-url" type="text" placeholder="https://huggingface.co/.../model.gguf" class="text-input flex-1" />
+          <button id="btn-dl-custom-gguf" class="btn-primary">Скачать</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="row-between">
+          <div class="panel-title">Лог llama-server.exe</div>
+          <button id="btn-refresh-logs" class="icon-btn">Обновить</button>
+        </div>
+        <pre id="llm-logs-box" class="logs-box">Нет записей</pre>
       </div>
       <div class="panel">
         <div class="row-between">

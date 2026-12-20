@@ -37,6 +37,7 @@ struct GhLatestRelease {
 struct AppState {
     llm_child: Mutex<Option<Child>>,
     llm_model: Mutex<Option<String>>,
+    llm_logs: std::sync::Arc<Mutex<Vec<String>>>,
     pending_share_url: Mutex<Option<String>>,
 }
 
@@ -582,6 +583,10 @@ fn llm_start(
         }
     }
 
+    if let Ok(mut logs) = state.llm_logs.lock() {
+        logs.clear();
+    }
+
     let ngl = gpu_layers.unwrap_or(0).min(999);
     let mut cmd = Command::new(&bin);
     cmd.arg("-m")
@@ -597,10 +602,25 @@ fn llm_start(
         .arg("-ngl")
         .arg(ngl.to_string())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     hide_window(&mut cmd);
 
-    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(stderr) = child.stderr.take() {
+        let log_arc = state.llm_logs.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().flatten() {
+                if let Ok(mut logs) = log_arc.lock() {
+                    logs.push(line);
+                    if logs.len() > 80 {
+                        let drop_n = logs.len() - 80;
+                        logs.drain(0..drop_n);
+                    }
+                }
+            }
+        });
+    }
     if let Ok(mut guard) = state.llm_child.lock() {
         *guard = Some(child);
     }
@@ -608,6 +628,15 @@ fn llm_start(
         *m = Some(model_filename);
     }
     Ok(format!("http://127.0.0.1:{}", LLM_PORT))
+}
+
+#[tauri::command]
+fn llm_get_logs(state: State<'_, AppState>) -> String {
+    state
+        .llm_logs
+        .lock()
+        .map(|v| v.join("\n"))
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1057,6 +1086,7 @@ fn main() {
         .manage(AppState {
             llm_child: Mutex::new(None),
             llm_model: Mutex::new(None),
+            llm_logs: std::sync::Arc::new(Mutex::new(Vec::new())),
             pending_share_url: Mutex::new(initial_share),
         })
         .invoke_handler(tauri::generate_handler![
@@ -1072,6 +1102,7 @@ fn main() {
             llm_install,
             llm_start,
             llm_stop,
+            llm_get_logs,
             take_pending_share,
             fetch_shared_item,
             check_desktop_update,
