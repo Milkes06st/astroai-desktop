@@ -1,0 +1,44 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile Astro Gambit 1 C++20 engine (static .exe)
+        shell: bash
+        run: |
+          g++ -O3 -std=c++20 -static -funroll-loops -s \
+            engine/astro_gambit_nnue.cpp \
+            -o src-tauri/resources/astro_gambit_nnue.exe
+          ls -lh src-tauri/resources/
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Build Tauri v2 Windows installers and release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "astroai Desktop v__VERSION__ (Windows)"
+          releaseBody: "Установщик astroai Desktop для Windows (.exe / .msi). Включает чат с локальными GGUF-моделями (llama.cpp), рендер формул и мыслей (включая Gemma 4), нативные шахматы Astro Gambit 1 (C++20 + NNUE v9) с загрузкой с HuggingFace и шаринг чатов/партий."
+          releaseDraft: false
+          prerelease: false
+          args: ""
