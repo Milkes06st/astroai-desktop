@@ -455,7 +455,7 @@
   function boardString64() {
     let s = "";
     for (let sq = 0; sq < 64; sq++) {
-      const p = board.mb[sq];
+      const p = board.sq[sq];
       s += p < 12 ? PCHAR[p] : ".";
     }
     return s;
@@ -468,7 +468,7 @@
       if (chk) return board.side === 0 ? "Мат • Победа чёрных" : "Мат • Победа белых";
       return "Пат • Ничья";
     }
-    if (board.half >= 100) return "Ничья (50 ходов)";
+    if (board.halfmove >= 100) return "Ничья (50 ходов)";
     if (chk) return board.side === 0 ? "Шах! Ход белых" : "Шах! Ход чёрных";
     return board.side === 0 ? "Ход белых" : "Ход чёрных";
   }
@@ -477,7 +477,7 @@
     const legal = board.legalMoves();
     const chk = board.inCheck(board.side);
     if (!legal.length) return chk ? (board.side === 0 ? "checkmate_black" : "checkmate_white") : "stalemate";
-    if (board.half >= 100) return "draw_50";
+    if (board.halfmove >= 100) return "draw_50";
     if (chk) return "check";
     return "playing";
   }
@@ -491,14 +491,14 @@
     const lt = last.length >= 4 ? sqIdx(last.slice(2, 4)) : -1;
     const hf = hintUci.length >= 4 ? sqIdx(hintUci.slice(0, 2)) : -1;
     const ht = hintUci.length >= 4 ? sqIdx(hintUci.slice(2, 4)) : -1;
-    const chkSq = board.inCheck(board.side) ? board.mb.indexOf(board.side === 0 ? 5 : 11) : -1;
+    const chkSq = board.inCheck(board.side) ? board.kSq[board.side] : -1;
 
     for (let r = 0; r < 8; r++) {
       for (let c = 0; c < 8; c++) {
         const rank = flipped ? r : 7 - r;
         const file = flipped ? 7 - c : c;
         const sq = rank * 8 + file;
-        const p = board.mb[sq];
+        const p = board.sq[sq];
         const div = document.createElement("div");
         div.className = "sq " + (((rank + file) % 2 === 1) ? "l" : "d");
         if (sq === lf || sq === lt) div.classList.add("last");
@@ -573,7 +573,7 @@
       }
       return;
     }
-    const p = board.mb[sq];
+    const p = board.sq[sq];
     const isOwn = p < 12 && (playerIsWhite ? p < 6 : p >= 6);
     if (isOwn) {
       selectedSq = sq;
