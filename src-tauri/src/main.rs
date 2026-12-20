@@ -294,7 +294,7 @@ async fn ensure_nnue_weights(app: AppHandle, force: bool) -> Result<NnueStatus, 
             }
         }
 
-        if (!target.exists() || fs::metadata(&target).map(|m| m.len()).unwrap_or(0) < 100_000) {
+        if !target.exists() || fs::metadata(&target).map(|m| m.len()).unwrap_or(0) < 100_000 {
             if let Some(res) = find_resource(&app, "astro_gambit_nnue_v9.bin") {
                 let _ = fs::copy(&res, &target);
                 source = "bundled".to_string();
@@ -507,7 +507,7 @@ async fn llm_install(app: AppHandle) -> Result<(), String> {
             if f.is_dir() {
                 continue;
             }
-            if let Some(name) = f.enclosed_name().and_then(|p| p.file_name()).map(|s| s.to_os_string()) {
+            if let Some(name) = f.enclosed_name().and_then(|p| p.file_name().map(|s| s.to_os_string())) {
                 let out_path = bin_dir.join(name);
                 let mut out_file = File::create(out_path).map_err(|e| e.to_string())?;
                 std::io::copy(&mut f, &mut out_file).map_err(|e| e.to_string())?;
@@ -618,7 +618,7 @@ fn main() {
                         let _ = child.kill();
                         let _ = child.wait();
                     }
-                }
+                };
             }
         })
         .run(tauri::generate_context!())
