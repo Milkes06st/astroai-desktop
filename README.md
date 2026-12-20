@@ -25,8 +25,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Milkes06st/astroai-desktop/releases/download/v1.0.0/astroai_1.0.0_x64-setup.exe"><strong>⬇ Скачать .exe (4.7 МБ)</strong></a> ·
-  <a href="https://github.com/Milkes06st/astroai-desktop/releases/download/v1.0.0/astroai_1.0.0_x64_en-US.msi">Скачать .msi (6.1 МБ)</a> ·
+  <a href="https://github.com/Milkes06st/astroai-desktop/releases/latest/download/astroai_1.1.3_x64-setup.exe"><strong>Скачать .exe (4.8 МБ)</strong></a> ·
+  <a href="https://github.com/Milkes06st/astroai-desktop/releases/latest/download/astroai_1.1.3_x64_en-US.msi">Скачать .msi (6.4 МБ)</a> ·
   <a href="https://astro.zetro.sbs">Официальный сайт</a> ·
   <a href="https://github.com/Milkes06st/astroai">Версия для Android</a>
 </p>
@@ -47,8 +47,11 @@
 - **Нейросеть `NNUE v9` (`393 КБ`):** автоматически подтягивается с Hugging Face ([`Milkes0/astro-gambit-1`](https://huggingface.co/Milkes0/astro-gambit-1)) с офлайн-фолбеком на встроенные веса.
 - **Полный набор функций:** 5 уровней сложности (`Новичок` → `Гросс`), выбор стороны (белые/чёрные), переворот доски, живая шкала оценки, телеметрия движка (`depth`, `nodes`, `nps`), подсказка хода, отмена хода, превращение пешки и история партии.
 
-### 🔗 Обмен чатами и партиями
-- **Ссылки на чаты и шахматные партии** через `astro.zetro.sbs/share/<id>` с красивым веб-просмотром и кнопкой **«Продолжить игру / чат в astroai»**.
+### Встроенная агентская оболочка (Agent Harness)
+- Режимы **Чат** и **Агент** с выбором рабочей папки и боковой панелью **Файлы и Git** (`git status`, `git diff`, откат в 1 клик).
+- 7 инструментов в Rust: `list_files`, `read_file`, `search_text`, `write_file`, `edit_file`, `run_command`, `update_plan`.
+- SSE-стриминг, inline diff перед правками, откат изменений, автоподсказка `@файл`, слэш-команды (`/plan`, `/fix`, `/review`, `/test`, `/clear`), сохранение `toolSteps`, горячие клавиши (`Ctrl+N`, `Ctrl+K`, `Esc`).
+- **E2EE-шаринг чатов (`v: 2`, `AES-256-GCM`)**, совместимый с Android, и **обновления по воздуху** через GitHub Releases.
 
 ---
 

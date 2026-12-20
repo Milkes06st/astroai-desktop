@@ -295,7 +295,20 @@
           chats = chats.filter((x) => x.id !== c.id);
           if (activeChatId === c.id) activeChatId = chats[0].id;
           saveJson(STORAGE_CHATS, chats);
-          renderChatList();
+          document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("btn-new-chat").click();
+    } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("prompt-input").focus();
+    } else if (e.key === "Escape") {
+      document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+      $("at-popup").classList.add("hidden");
+    }
+  });
+
+  renderChatList();
           renderMessages();
         };
         btn.appendChild(del);
@@ -370,6 +383,18 @@
           const row = document.createElement("div");
           row.className = "ws-file-row";
           row.innerHTML = `<span style="color:var(--accent);flex-shrink:0">${esc(code)}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rel)}</span>`;
+          row.onclick = async () => {
+            try {
+              const diff = await invoke("agent_git_diff", { root: workspacePath, relPath: rel });
+              const oldLines = diff.split("\n").filter((x) => x.startsWith("-") && !x.startsWith("---")).map((x) => x.slice(1)).join("\n");
+              const newLines = diff.split("\n").filter((x) => x.startsWith("+") && !x.startsWith("+++")).map((x) => x.slice(1)).join("\n");
+              const preview = $("git-diff-preview");
+              if (preview) {
+                preview.innerHTML = "";
+                preview.appendChild(diff.trim() ? buildDiffElement(oldLines, newLines) : Object.assign(document.createElement("div"), { className: "muted small", textContent: "Diff пуст" }));
+              }
+            } catch {}
+          };
           const rev = document.createElement("span");
           rev.className = "chat-del";
           rev.textContent = "Откат";
@@ -422,9 +447,17 @@
             c.setResult(ts.status, ts.cls, ts.output);
           });
         }
+        const acts = document.createElement("div");
+        acts.className = "msg-actions";
+        const copyBtn = document.createElement("button");
+        copyBtn.className = "msg-action-btn";
+        copyBtn.textContent = "Копировать";
+        copyBtn.onclick = async () => {
+          await navigator.clipboard.writeText(m.text || "");
+          toast("Ответ скопирован");
+        };
+        acts.appendChild(copyBtn);
         if (m === chat.messages[chat.messages.length - 1] && !isGenerating) {
-          const acts = document.createElement("div");
-          acts.className = "msg-actions";
           const regen = document.createElement("button");
           regen.className = "msg-action-btn";
           regen.textContent = "Регенерировать";
@@ -438,8 +471,8 @@
             sendPrompt();
           };
           acts.appendChild(regen);
-          row.appendChild(acts);
         }
+        row.appendChild(acts);
       }
       box.appendChild(row);
     });
@@ -600,7 +633,7 @@
     });
   }
 
-  async function executeAgentTool(name, args) {
+  async function executeAgentTool(name, args, aiMsg) {
     const needsPerm = name === "write_file" || name === "edit_file" || name === "run_command";
     const summary = args.path || args.command || args.query || args.subdir || "";
     const stepUi = appendToolStepCard($("messages"), name, summary);
@@ -616,6 +649,10 @@
       const ok = await askToolPermission(name, detail, diffEl);
       if (!ok) {
         stepUi.setResult("Отклонено", "error", "Пользователь отклонил действие");
+        if (aiMsg) {
+          aiMsg.toolSteps = aiMsg.toolSteps || [];
+          aiMsg.toolSteps.push({ name, summary, status: "Отклонено", cls: "error", output: "Пользователь отклонил действие" });
+        }
         return "Действие отклонено пользователем.";
       }
       if (name === "edit_file" || name === "write_file") {
@@ -687,10 +724,21 @@
         throw new Error(`Неизвестный инструмент: ${name}`);
       }
       stepUi.setResult("Готово", "done", resText, revertFn);
+      if (aiMsg) {
+        aiMsg.toolSteps = aiMsg.toolSteps || [];
+        aiMsg.toolSteps.push({ name, summary, status: "Готово", cls: "done", output: resText.slice(0, 4000) });
+        saveJson(STORAGE_CHATS, chats);
+      }
+      if (name === "edit_file" || name === "write_file") refreshWorkspaceDrawer();
       return resText;
     } catch (e) {
       const msg = e?.message || String(e);
       stepUi.setResult("Ошибка", "error", msg);
+      if (aiMsg) {
+        aiMsg.toolSteps = aiMsg.toolSteps || [];
+        aiMsg.toolSteps.push({ name, summary, status: "Ошибка", cls: "error", output: msg });
+        saveJson(STORAGE_CHATS, chats);
+      }
       return `Ошибка инструмента ${name}: ${msg}`;
     }
   }
@@ -736,7 +784,20 @@
     const aiMsg = { isUser: false, text: "" };
     chat.messages.push(aiMsg);
     saveJson(STORAGE_CHATS, chats);
-    renderChatList();
+    document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("btn-new-chat").click();
+    } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("prompt-input").focus();
+    } else if (e.key === "Escape") {
+      document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+      $("at-popup").classList.add("hidden");
+    }
+  });
+
+  renderChatList();
     renderMessages();
 
     let projectMap = "";
@@ -836,14 +897,14 @@
         for (const tc of nativeCalls) {
           let args = {};
           try { args = JSON.parse(tc.function.arguments || "{}"); } catch {}
-          const result = await executeAgentTool(tc.function.name, args);
+          const result = await executeAgentTool(tc.function.name, args, aiMsg);
           conversation.push({ role: "tool", tool_call_id: tc.id, content: result });
         }
       } else {
         conversation.push({ role: "assistant", content: stepText });
         const results = [];
         for (const tc of parsedInline) {
-          const result = await executeAgentTool(tc.name, tc.arguments);
+          const result = await executeAgentTool(tc.name, tc.arguments, aiMsg);
           results.push(`Результат ${tc.name}:\n${result}`);
         }
         conversation.push({ role: "user", content: results.join("\n\n") });
@@ -853,14 +914,32 @@
     $("status-line").textContent = "";
   }
 
+  function expandSlashCommand(text) {
+    const t = text.trim();
+    if (t === "/clear") {
+      $("btn-new-chat").click();
+      return null;
+    }
+    if (t.startsWith("/plan")) return "Составь план через update_plan и выполни: " + t.slice(5).trim();
+    if (t.startsWith("/fix")) return "Найди причину ошибки, исправь её через edit_file и проверь сборку/тесты: " + t.slice(4).trim();
+    if (t.startsWith("/review")) return "Проведи код-ревью текущей рабочей папки, укажи конкретные баги и улучшения: " + t.slice(7).trim();
+    if (t.startsWith("/test")) return "Запусти тесты/сборку через run_command и сообщи результат: " + t.slice(5).trim();
+    return text;
+  }
+
   async function sendPrompt() {
     if (isGenerating) {
       abortCtrl?.abort();
       return;
     }
     const input = $("prompt-input");
-    const text = input.value.trim();
-    if (!text) return;
+    const rawText = input.value.trim();
+    if (!rawText) return;
+    const text = expandSlashCommand(rawText);
+    if (text === null) {
+      input.value = "";
+      return;
+    }
     if (!runningModel) {
       toast("Сначала установите и запустите GGUF-модель в «Модели»");
       openModelsModal();
@@ -895,7 +974,20 @@
     const aiMsg = { isUser: false, text: "" };
     chat.messages.push(aiMsg);
     saveJson(STORAGE_CHATS, chats);
-    renderChatList();
+    document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("btn-new-chat").click();
+    } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("prompt-input").focus();
+    } else if (e.key === "Escape") {
+      document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+      $("at-popup").classList.add("hidden");
+    }
+  });
+
+  renderChatList();
     renderMessages();
     $("status-line").textContent = "Генерация...";
 
@@ -1385,7 +1477,20 @@
     chats.unshift(nc);
     activeChatId = nc.id;
     saveJson(STORAGE_CHATS, chats);
-    renderChatList();
+    document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("btn-new-chat").click();
+    } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("prompt-input").focus();
+    } else if (e.key === "Escape") {
+      document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+      $("at-popup").classList.add("hidden");
+    }
+  });
+
+  renderChatList();
     renderMessages();
     showView("chat");
   };
@@ -1554,7 +1659,20 @@
         chats.unshift(imported);
         activeChatId = imported.id;
         saveJson(STORAGE_CHATS, chats);
-        renderChatList();
+        document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("btn-new-chat").click();
+    } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("prompt-input").focus();
+    } else if (e.key === "Escape") {
+      document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+      $("at-popup").classList.add("hidden");
+    }
+  });
+
+  renderChatList();
         renderMessages();
         showView("chat");
         toast("Чат загружен");
@@ -1655,6 +1773,19 @@
       btn.textContent = "Скачать";
     }
   };
+
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("btn-new-chat").click();
+    } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      $("prompt-input").focus();
+    } else if (e.key === "Escape") {
+      document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+      $("at-popup").classList.add("hidden");
+    }
+  });
 
   renderChatList();
   renderMessages();
