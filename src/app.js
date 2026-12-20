@@ -827,8 +827,75 @@
     $("llm-install-log").textContent = String(ev.payload || "");
   });
 
-  // Initial render
+  async function checkUpdates() {
+    try {
+      const info = await invoke("check_desktop_update");
+      if (!info || !info.available) return;
+      $("update-title").textContent = `Доступно обновление ${info.version}`;
+      $("update-notes").textContent = info.notes || "Новая версия astroai Desktop готова к установке.";
+      $("btn-do-update").onclick = async () => {
+        $("btn-do-update").disabled = true;
+        $("btn-do-update").textContent = "Загрузка...";
+        try {
+          await invoke("install_desktop_update", {
+            downloadUrl: info.download_url,
+            assetName: info.asset_name,
+          });
+        } catch (e) {
+          toast("Ошибка обновления: " + e.message);
+          $("btn-do-update").disabled = false;
+          $("btn-do-update").textContent = "Обновить";
+        }
+      };
+      $("modal-update").classList.remove("hidden");
+    } catch {}
+  }
+
+  async function handlePendingShare() {
+    try {
+      const url = await invoke("take_pending_share");
+      if (!url) return;
+      const m = url.match(/astroai:\/\/share\/([a-zA-Z0-9_-]{6,64})/);
+      if (!m) return;
+      const raw = await invoke("fetch_shared_item", { shareId: m[1] });
+      const data = JSON.parse(raw);
+      if (data.type === "chess" && Array.isArray(data.moves)) {
+        showView("chess");
+        playerIsWhite = data.playerIsWhite !== false;
+        flipped = !playerIsWhite;
+        board = new AstroEngine.Board(AstroEngine.START_FEN);
+        moveHistory = [];
+        data.moves.forEach((u) => applyUciMove(u));
+        updateEvalUi(data.evalCp || 0);
+        document.querySelectorAll("[data-side]").forEach((b) => {
+          b.classList.toggle("active", (b.dataset.side === "w") === playerIsWhite);
+        });
+        renderBoard();
+        toast("Партия загружена");
+      } else if (Array.isArray(data.messages)) {
+        const imported = {
+          id: crypto.randomUUID(),
+          title: data.title || "Общий чат",
+          messages: data.messages.map((x) => ({ isUser: !!x.isUser, text: x.text || "" })),
+        };
+        chats.unshift(imported);
+        activeChatId = imported.id;
+        saveJson(STORAGE_CHATS, chats);
+        renderChatList();
+        renderMessages();
+        showView("chat");
+        toast("Чат загружен");
+      } else if (data.v === 2) {
+        toast("Этот чат зашифрован E2EE — откройте его в браузере или на Android");
+      }
+    } catch (e) {
+      toast("Не удалось открыть ссылку: " + e.message);
+    }
+  }
+
   renderChatList();
   renderMessages();
   refreshLlmStatus();
+  handlePendingShare();
+  checkUpdates();
 })();

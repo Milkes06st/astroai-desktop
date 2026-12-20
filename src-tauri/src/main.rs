@@ -18,9 +18,26 @@ const MODELS_API_URL: &str = "https://astro.zetro.sbs/api/models.json";
 const SHARE_API_URL: &str = "https://astro.zetro.sbs/api/share";
 const LLM_PORT: u16 = 18432;
 
+#[derive(Serialize)]
+struct UpdateInfo {
+    available: bool,
+    version: String,
+    notes: String,
+    download_url: String,
+    asset_name: String,
+}
+
+#[derive(Deserialize)]
+struct GhLatestRelease {
+    tag_name: String,
+    body: Option<String>,
+    assets: Vec<GhAsset>,
+}
+
 struct AppState {
     llm_child: Mutex<Option<Child>>,
     llm_model: Mutex<Option<String>>,
+    pending_share_url: Mutex<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -602,11 +619,131 @@ fn llm_stop(state: State<'_, AppState>) {
     }
 }
 
+#[tauri::command]
+fn take_pending_share(state: State<'_, AppState>) -> Option<String> {
+    state.pending_share_url.lock().ok().and_then(|mut g| g.take())
+}
+
+#[tauri::command]
+fn fetch_shared_item(share_id: String) -> Result<String, String> {
+    let clean: String = share_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.len() < 6 || clean.len() > 64 {
+        return Err("Некорректный идентификатор".into());
+    }
+    let url = format!("{}/{}", SHARE_API_URL, clean);
+    let resp = http_client().get(&url).send().map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    resp.text().map_err(|e| e.to_string())
+}
+
+fn parse_version_tuple(v: &str) -> (u32, u32, u32) {
+    let s = v.trim().trim_start_matches('v').trim_start_matches('V');
+    let mut it = s.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+    )
+}
+
+#[tauri::command]
+async fn check_desktop_update() -> Result<UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let rel: GhLatestRelease = http_client()
+            .get("https://api.github.com/repos/Milkes06st/astroai-desktop/releases/latest")
+            .send()
+            .map_err(|e| e.to_string())?
+            .json()
+            .map_err(|e| e.to_string())?;
+
+        let current = env!("CARGO_PKG_VERSION");
+        let available = parse_version_tuple(&rel.tag_name) > parse_version_tuple(current);
+        let asset = rel
+            .assets
+            .iter()
+            .find(|a| a.name.ends_with("-setup.exe"))
+            .or_else(|| rel.assets.iter().find(|a| a.name.ends_with(".exe")));
+
+        Ok(UpdateInfo {
+            available: available && asset.is_some(),
+            version: rel.tag_name.trim_start_matches('v').to_string(),
+            notes: rel.body.unwrap_or_default(),
+            download_url: asset.map(|a| a.browser_download_url.clone()).unwrap_or_default(),
+            asset_name: asset.map(|a| a.name.clone()).unwrap_or_default(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_desktop_update(app: AppHandle, download_url: String, asset_name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe = PathBuf::from(&asset_name)
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_else(|| std::ffi::OsString::from("astroai-setup.exe"));
+        let target = std::env::temp_dir().join(safe);
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("AstroAI-Desktop/1.0.5")
+            .timeout(std::time::Duration::from_secs(180))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut resp = client.get(&download_url).send().map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let mut file = File::create(&target).map_err(|e| e.to_string())?;
+        std::io::copy(&mut resp, &mut file).map_err(|e| e.to_string())?;
+        drop(file);
+
+        let mut cmd = Command::new(&target);
+        hide_window(&mut cmd);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        app.exit(0);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "windows")]
+fn register_protocol_handler() {
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_str = exe.to_string_lossy().to_string();
+        let open_cmd = format!("\"{}\" \"%1\"", exe_str);
+        let mut c1 = Command::new("reg");
+        c1.args(["add", r"HKCU\Software\Classes\astroai", "/ve", "/d", "URL:astroai Protocol", "/f"]);
+        hide_window(&mut c1);
+        let _ = c1.status();
+        let mut c2 = Command::new("reg");
+        c2.args(["add", r"HKCU\Software\Classes\astroai", "/v", "URL Protocol", "/d", "", "/f"]);
+        hide_window(&mut c2);
+        let _ = c2.status();
+        let mut c3 = Command::new("reg");
+        c3.args(["add", r"HKCU\Software\Classes\astroai\shell\open\command", "/ve", "/d", &open_cmd, "/f"]);
+        hide_window(&mut c3);
+        let _ = c3.status();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn register_protocol_handler() {}
+
 fn main() {
+    register_protocol_handler();
+    let initial_share = std::env::args().skip(1).find(|a| a.starts_with("astroai://"));
+
     tauri::Builder::default()
         .manage(AppState {
             llm_child: Mutex::new(None),
             llm_model: Mutex::new(None),
+            pending_share_url: Mutex::new(initial_share),
         })
         .invoke_handler(tauri::generate_handler![
             get_app_paths,
@@ -621,6 +758,10 @@ fn main() {
             llm_install,
             llm_start,
             llm_stop,
+            take_pending_share,
+            fetch_shared_item,
+            check_desktop_update,
+            install_desktop_update,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
