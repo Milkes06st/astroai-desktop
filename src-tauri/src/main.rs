@@ -1060,9 +1060,30 @@ async fn agent_run_command(root: String, command: String) -> Result<AgentCommand
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        let out = cmd.output().map_err(|e| e.to_string())?;
-        let mut stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let start = std::time::Instant::now();
+        let timeout = std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+                break st;
+            }
+            if start.elapsed() >= timeout {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Команда превысила лимит времени (60 с) и была остановлена".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        };
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        if let Some(mut so) = child.stdout.take() {
+            let _ = so.read_to_end(&mut stdout_buf);
+        }
+        if let Some(mut se) = child.stderr.take() {
+            let _ = se.read_to_end(&mut stderr_buf);
+        }
+        let mut stdout = String::from_utf8_lossy(&stdout_buf).to_string();
+        let mut stderr = String::from_utf8_lossy(&stderr_buf).to_string();
         if stdout.len() > 16000 {
             stdout.truncate(16000);
             stdout.push_str("\n... вывод обрезан");
@@ -1072,7 +1093,7 @@ async fn agent_run_command(root: String, command: String) -> Result<AgentCommand
             stderr.push_str("\n... вывод обрезан");
         }
         Ok(AgentCommandOutput {
-            exit_code: out.status.code().unwrap_or(-1),
+            exit_code: status.code().unwrap_or(-1),
             stdout,
             stderr,
         })

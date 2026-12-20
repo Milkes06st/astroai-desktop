@@ -19,6 +19,8 @@
   );
   let llmEndpoint = "http://127.0.0.1:18432";
   let runningModel = null;
+  let extProvider = loadJson("astroai_desktop_ext_provider_v1", null);
+  let chatSearchQuery = "";
   let isGenerating = false;
   let abortCtrl = null;
   let currentMode = "chat";
@@ -250,7 +252,11 @@
         while (i < lines.length && !lines[i].trim().startsWith("```")) { buf.push(lines[i]); i++; }
         i++;
         const code = buf.join("\n");
-        parts.push(`<div class="code-card"><div class="code-head"><span>${esc(lang)}</span><span style="cursor:pointer" onclick="navigator.clipboard.writeText(this.closest('.code-card').querySelector('pre').innerText)">Копировать</span></div><pre>${esc(code)}</pre></div>`);
+        let svgPreview = "";
+        if (lang.toLowerCase() === "svg" && code.includes("<svg")) {
+          svgPreview = `<div style="padding:12px;background:#131316;text-align:center"><img alt="SVG" style="max-width:100%;max-height:260px" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(code)}" /></div>`;
+        }
+        parts.push(`<div class="code-card"><div class="code-head"><span>${esc(lang)}</span><span style="cursor:pointer" onclick="navigator.clipboard.writeText(this.closest('.code-card').querySelector('pre').innerText)">Копировать</span></div>${svgPreview}<pre>${esc(code)}</pre></div>`);
         continue;
       }
       if (t.startsWith("$$")) {
@@ -281,7 +287,9 @@
   function renderChatList() {
     const list = $("chat-list");
     list.innerHTML = "";
-    chats.forEach((c) => {
+    const q = chatSearchQuery.trim().toLowerCase();
+    const visible = q ? chats.filter((c) => (c.title || "").toLowerCase().includes(q)) : chats;
+    visible.forEach((c) => {
       const btn = document.createElement("button");
       btn.className = "chat-item" + (c.id === activeChatId ? " active" : "");
       btn.innerHTML = `<span class="chat-item-title">${esc(c.title)}</span>`;
@@ -295,7 +303,45 @@
           chats = chats.filter((x) => x.id !== c.id);
           if (activeChatId === c.id) activeChatId = chats[0].id;
           saveJson(STORAGE_CHATS, chats);
-          document.addEventListener("keydown", (e) => {
+          $("chat-search").addEventListener("input", () => {
+    chatSearchQuery = $("chat-search").value;
+    renderChatList();
+  });
+
+  function updateExtStatusUi() {
+    const st = $("ext-status");
+    if (extProvider?.url && extProvider?.model) {
+      st.textContent = `Активен API: ${extProvider.model}`;
+      $("model-badge").textContent = extProvider.model;
+      $("model-badge").classList.add("accent");
+      $("ext-url").value = extProvider.url;
+      $("ext-model").value = extProvider.model;
+      $("ext-key").value = extProvider.key || "";
+    } else {
+      st.textContent = "Используется локальный llama-server.exe";
+    }
+  }
+
+  $("btn-ext-enable").onclick = () => {
+    const url = $("ext-url").value.trim();
+    const model = $("ext-model").value.trim();
+    const key = $("ext-key").value.trim();
+    if (!url || !model) return toast("Укажите Base URL и название модели");
+    extProvider = { url, model, key };
+    saveJson("astroai_desktop_ext_provider_v1", extProvider);
+    updateExtStatusUi();
+    toast("Внешний API подключён");
+  };
+
+  $("btn-ext-disable").onclick = () => {
+    extProvider = null;
+    localStorage.removeItem("astroai_desktop_ext_provider_v1");
+    updateExtStatusUi();
+    refreshLlmStatus();
+    toast("Переключено на локальный llama-server.exe");
+  };
+
+  document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
       $("btn-new-chat").click();
@@ -780,11 +826,63 @@
     }
   }
 
+  function activeEndpoint() {
+    return extProvider?.url ? extProvider.url.replace(/\/+$/, "") : llmEndpoint;
+  }
+
+  function activeAuthHeaders() {
+    const h = { "Content-Type": "application/json" };
+    if (extProvider?.key) h["Authorization"] = `Bearer ${extProvider.key}`;
+    return h;
+  }
+
+  function activeModelName() {
+    return extProvider?.model || runningModel;
+  }
+
   async function sendAgentTask(chat, userText) {
     const aiMsg = { isUser: false, text: "" };
     chat.messages.push(aiMsg);
     saveJson(STORAGE_CHATS, chats);
-    document.addEventListener("keydown", (e) => {
+    $("chat-search").addEventListener("input", () => {
+    chatSearchQuery = $("chat-search").value;
+    renderChatList();
+  });
+
+  function updateExtStatusUi() {
+    const st = $("ext-status");
+    if (extProvider?.url && extProvider?.model) {
+      st.textContent = `Активен API: ${extProvider.model}`;
+      $("model-badge").textContent = extProvider.model;
+      $("model-badge").classList.add("accent");
+      $("ext-url").value = extProvider.url;
+      $("ext-model").value = extProvider.model;
+      $("ext-key").value = extProvider.key || "";
+    } else {
+      st.textContent = "Используется локальный llama-server.exe";
+    }
+  }
+
+  $("btn-ext-enable").onclick = () => {
+    const url = $("ext-url").value.trim();
+    const model = $("ext-model").value.trim();
+    const key = $("ext-key").value.trim();
+    if (!url || !model) return toast("Укажите Base URL и название модели");
+    extProvider = { url, model, key };
+    saveJson("astroai_desktop_ext_provider_v1", extProvider);
+    updateExtStatusUi();
+    toast("Внешний API подключён");
+  };
+
+  $("btn-ext-disable").onclick = () => {
+    extProvider = null;
+    localStorage.removeItem("astroai_desktop_ext_provider_v1");
+    updateExtStatusUi();
+    refreshLlmStatus();
+    toast("Переключено на локальный llama-server.exe");
+  };
+
+  document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
       $("btn-new-chat").click();
@@ -824,11 +922,13 @@
     for (let step = 0; step < 12; step++) {
       compactConversation(conversation);
       $("status-line").textContent = `Агент: шаг ${step + 1}/12`;
-      const resp = await fetch(`${llmEndpoint}/v1/chat/completions`, {
+      const agentUrl = extProvider?.url ? `${activeEndpoint()}/chat/completions` : `${llmEndpoint}/v1/chat/completions`;
+      const resp = await fetch(agentUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: activeAuthHeaders(),
         signal: abortCtrl.signal,
         body: JSON.stringify({
+          model: activeModelName() || undefined,
           messages: conversation,
           tools: AGENT_TOOLS,
           stream: true,
@@ -940,8 +1040,8 @@
       input.value = "";
       return;
     }
-    if (!runningModel) {
-      toast("Сначала установите и запустите GGUF-модель в «Модели»");
+    if (!activeModelName()) {
+      toast("Сначала запустите локальную GGUF-модель или подключите API в «Модели»");
       openModelsModal();
       return;
     }
@@ -974,7 +1074,45 @@
     const aiMsg = { isUser: false, text: "" };
     chat.messages.push(aiMsg);
     saveJson(STORAGE_CHATS, chats);
-    document.addEventListener("keydown", (e) => {
+    $("chat-search").addEventListener("input", () => {
+    chatSearchQuery = $("chat-search").value;
+    renderChatList();
+  });
+
+  function updateExtStatusUi() {
+    const st = $("ext-status");
+    if (extProvider?.url && extProvider?.model) {
+      st.textContent = `Активен API: ${extProvider.model}`;
+      $("model-badge").textContent = extProvider.model;
+      $("model-badge").classList.add("accent");
+      $("ext-url").value = extProvider.url;
+      $("ext-model").value = extProvider.model;
+      $("ext-key").value = extProvider.key || "";
+    } else {
+      st.textContent = "Используется локальный llama-server.exe";
+    }
+  }
+
+  $("btn-ext-enable").onclick = () => {
+    const url = $("ext-url").value.trim();
+    const model = $("ext-model").value.trim();
+    const key = $("ext-key").value.trim();
+    if (!url || !model) return toast("Укажите Base URL и название модели");
+    extProvider = { url, model, key };
+    saveJson("astroai_desktop_ext_provider_v1", extProvider);
+    updateExtStatusUi();
+    toast("Внешний API подключён");
+  };
+
+  $("btn-ext-disable").onclick = () => {
+    extProvider = null;
+    localStorage.removeItem("astroai_desktop_ext_provider_v1");
+    updateExtStatusUi();
+    refreshLlmStatus();
+    toast("Переключено на локальный llama-server.exe");
+  };
+
+  document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
       $("btn-new-chat").click();
@@ -996,11 +1134,15 @@
         role: m.isUser ? "user" : "assistant",
         content: m.isUser ? m.text : m.text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\|channel>thought[\s\S]*?<channel\|>/gi, "").trim(),
       }));
-      const resp = await fetch(`${llmEndpoint}/v1/chat/completions`, {
+      const tStart = performance.now();
+      let genChunks = 0;
+      const chatUrl = extProvider?.url ? `${activeEndpoint()}/chat/completions` : `${llmEndpoint}/v1/chat/completions`;
+      const resp = await fetch(chatUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: activeAuthHeaders(),
         signal: abortCtrl.signal,
         body: JSON.stringify({
+          model: activeModelName() || undefined,
           messages: apiMsgs,
           stream: true,
           temperature: Number(settings.temp),
@@ -1026,6 +1168,9 @@
             const delta = obj.choices?.[0]?.delta?.content || "";
             if (delta) {
               aiMsg.text += delta;
+              genChunks++;
+              const sec = Math.max(0.05, (performance.now() - tStart) / 1000);
+              $("status-line").textContent = `${(genChunks / sec).toFixed(1)} т/с`;
               scheduleRenderMessages();
             }
           } catch {}
@@ -1051,8 +1196,15 @@
     try {
       const plain = JSON.stringify({
         title: chat.title,
-        modelName: runningModel || "astroai",
-        messages: chat.messages.filter((m) => m.text.trim()),
+        modelName: activeModelName() || "astroai",
+        workspace: workspacePath ? workspacePath.split(/[\\/]/).pop() : "",
+        messages: chat.messages
+          .filter((m) => m.text.trim() || (Array.isArray(m.toolSteps) && m.toolSteps.length))
+          .map((m) => ({
+            isUser: !!m.isUser,
+            text: m.text || "",
+            toolSteps: Array.isArray(m.toolSteps) ? m.toolSteps.slice(0, 30) : undefined,
+          })),
       });
       const { cipherB64, keyB64Url } = await encryptSharePayload(plain);
       const res = await invoke("share_payload", {
@@ -1477,7 +1629,45 @@
     chats.unshift(nc);
     activeChatId = nc.id;
     saveJson(STORAGE_CHATS, chats);
-    document.addEventListener("keydown", (e) => {
+    $("chat-search").addEventListener("input", () => {
+    chatSearchQuery = $("chat-search").value;
+    renderChatList();
+  });
+
+  function updateExtStatusUi() {
+    const st = $("ext-status");
+    if (extProvider?.url && extProvider?.model) {
+      st.textContent = `Активен API: ${extProvider.model}`;
+      $("model-badge").textContent = extProvider.model;
+      $("model-badge").classList.add("accent");
+      $("ext-url").value = extProvider.url;
+      $("ext-model").value = extProvider.model;
+      $("ext-key").value = extProvider.key || "";
+    } else {
+      st.textContent = "Используется локальный llama-server.exe";
+    }
+  }
+
+  $("btn-ext-enable").onclick = () => {
+    const url = $("ext-url").value.trim();
+    const model = $("ext-model").value.trim();
+    const key = $("ext-key").value.trim();
+    if (!url || !model) return toast("Укажите Base URL и название модели");
+    extProvider = { url, model, key };
+    saveJson("astroai_desktop_ext_provider_v1", extProvider);
+    updateExtStatusUi();
+    toast("Внешний API подключён");
+  };
+
+  $("btn-ext-disable").onclick = () => {
+    extProvider = null;
+    localStorage.removeItem("astroai_desktop_ext_provider_v1");
+    updateExtStatusUi();
+    refreshLlmStatus();
+    toast("Переключено на локальный llama-server.exe");
+  };
+
+  document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
       $("btn-new-chat").click();
@@ -1659,7 +1849,45 @@
         chats.unshift(imported);
         activeChatId = imported.id;
         saveJson(STORAGE_CHATS, chats);
-        document.addEventListener("keydown", (e) => {
+        $("chat-search").addEventListener("input", () => {
+    chatSearchQuery = $("chat-search").value;
+    renderChatList();
+  });
+
+  function updateExtStatusUi() {
+    const st = $("ext-status");
+    if (extProvider?.url && extProvider?.model) {
+      st.textContent = `Активен API: ${extProvider.model}`;
+      $("model-badge").textContent = extProvider.model;
+      $("model-badge").classList.add("accent");
+      $("ext-url").value = extProvider.url;
+      $("ext-model").value = extProvider.model;
+      $("ext-key").value = extProvider.key || "";
+    } else {
+      st.textContent = "Используется локальный llama-server.exe";
+    }
+  }
+
+  $("btn-ext-enable").onclick = () => {
+    const url = $("ext-url").value.trim();
+    const model = $("ext-model").value.trim();
+    const key = $("ext-key").value.trim();
+    if (!url || !model) return toast("Укажите Base URL и название модели");
+    extProvider = { url, model, key };
+    saveJson("astroai_desktop_ext_provider_v1", extProvider);
+    updateExtStatusUi();
+    toast("Внешний API подключён");
+  };
+
+  $("btn-ext-disable").onclick = () => {
+    extProvider = null;
+    localStorage.removeItem("astroai_desktop_ext_provider_v1");
+    updateExtStatusUi();
+    refreshLlmStatus();
+    toast("Переключено на локальный llama-server.exe");
+  };
+
+  document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
       $("btn-new-chat").click();
@@ -1774,6 +2002,44 @@
     }
   };
 
+  $("chat-search").addEventListener("input", () => {
+    chatSearchQuery = $("chat-search").value;
+    renderChatList();
+  });
+
+  function updateExtStatusUi() {
+    const st = $("ext-status");
+    if (extProvider?.url && extProvider?.model) {
+      st.textContent = `Активен API: ${extProvider.model}`;
+      $("model-badge").textContent = extProvider.model;
+      $("model-badge").classList.add("accent");
+      $("ext-url").value = extProvider.url;
+      $("ext-model").value = extProvider.model;
+      $("ext-key").value = extProvider.key || "";
+    } else {
+      st.textContent = "Используется локальный llama-server.exe";
+    }
+  }
+
+  $("btn-ext-enable").onclick = () => {
+    const url = $("ext-url").value.trim();
+    const model = $("ext-model").value.trim();
+    const key = $("ext-key").value.trim();
+    if (!url || !model) return toast("Укажите Base URL и название модели");
+    extProvider = { url, model, key };
+    saveJson("astroai_desktop_ext_provider_v1", extProvider);
+    updateExtStatusUi();
+    toast("Внешний API подключён");
+  };
+
+  $("btn-ext-disable").onclick = () => {
+    extProvider = null;
+    localStorage.removeItem("astroai_desktop_ext_provider_v1");
+    updateExtStatusUi();
+    refreshLlmStatus();
+    toast("Переключено на локальный llama-server.exe");
+  };
+
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
@@ -1790,6 +2056,7 @@
   renderChatList();
   renderMessages();
   refreshLlmStatus();
+  updateExtStatusUi();
   handlePendingShare();
   checkUpdates();
 })();
