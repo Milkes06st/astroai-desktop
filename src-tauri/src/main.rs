@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
@@ -129,12 +129,15 @@ fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-fn http_client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .user_agent("AstroAI-Desktop/1.0.0 (huggingface_hub)")
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+fn http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .user_agent("AstroAI-Desktop/1.1.2 (huggingface_hub)")
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::blocking::Client::new())
+    })
 }
 
 #[tauri::command]
@@ -1078,6 +1081,56 @@ async fn agent_run_command(root: String, command: String) -> Result<AgentCommand
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn agent_git_status(root: String) -> Result<String, String> {
+    let cwd = fs::canonicalize(&root).map_err(|e| format!("Папка недоступна: {}", e))?;
+    let mut cmd = Command::new("git");
+    cmd.args(["status", "--short"])
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_window(&mut cmd);
+    let out = cmd.output().map_err(|_| String::new())?;
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[tauri::command]
+fn agent_git_diff(root: String, rel_path: Option<String>) -> Result<String, String> {
+    let cwd = fs::canonicalize(&root).map_err(|e| format!("Папка недоступна: {}", e))?;
+    let mut cmd = Command::new("git");
+    cmd.arg("diff");
+    if let Some(p) = rel_path.filter(|s| !s.trim().is_empty()) {
+        cmd.arg("--").arg(p);
+    }
+    cmd.current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_window(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let mut s = String::from_utf8_lossy(&out.stdout).to_string();
+    if s.len() > 24000 {
+        s.truncate(24000);
+        s.push_str("\n... diff обрезан");
+    }
+    Ok(s)
+}
+
+#[tauri::command]
+fn agent_git_restore(root: String, rel_path: String) -> Result<String, String> {
+    let cwd = fs::canonicalize(&root).map_err(|e| format!("Папка недоступна: {}", e))?;
+    let mut cmd = Command::new("git");
+    cmd.args(["checkout", "--", &rel_path])
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_window(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(format!("Восстановлен {}", rel_path))
+}
+
 fn main() {
     register_protocol_handler();
     let initial_share = std::env::args().skip(1).find(|a| a.starts_with("astroai://"));
@@ -1114,6 +1167,9 @@ fn main() {
             agent_edit_file,
             agent_search_text,
             agent_run_command,
+            agent_git_status,
+            agent_git_diff,
+            agent_git_restore,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {

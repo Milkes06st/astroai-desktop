@@ -920,3 +920,155 @@ button, input, textarea {
 .tool-revert:hover {
   background: var(--surface-3);
 }
+
+.chat-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.chat-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-drawer {
+  width: 280px;
+  flex-shrink: 0;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  gap: 8px;
+}
+
+.drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-tab {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.drawer-tab.active {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.drawer-content {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ws-file-row {
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  text-align: left;
+  width: 100%;
+}
+
+.ws-file-row:hover {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+.plan-bar {
+  max-width: 820px;
+  width: calc(100% - 48px);
+  margin: 12px auto 0;
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 10px 14px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-item {
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.plan-item.in_progress {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.plan-item.done {
+  color: var(--fg-muted);
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
+.at-popup {
+  max-width: 820px;
+  margin: 0 auto 6px;
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.at-item {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--fg);
+  cursor: pointer;
+  background: transparent;
+  text-align: left;
+}
+
+.at-item:hover {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.msg-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.msg-action-btn {
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.msg-action-btn:hover {
+  color: var(--accent);
+}

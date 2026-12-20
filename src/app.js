@@ -114,17 +114,43 @@
         },
       },
     },
+    {
+      type: "function",
+      function: {
+        name: "update_plan",
+        description: "Обновить видимый пользователю план выполнения задачи (список шагов со статусом pending, in_progress, done)",
+        parameters: {
+          type: "object",
+          properties: {
+            steps: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  title: { type: "string" },
+                  status: { type: "string" },
+                },
+                required: ["title", "status"],
+              },
+            },
+          },
+          required: ["steps"],
+        },
+      },
+    },
   ];
 
   const AGENT_SYSTEM_PROMPT = `Ты — локальный ИИ-агент astroai, работающий внутри рабочей папки пользователя.
 Отвечай кратко и по делу на языке пользователя.
-У тебя есть инструменты: list_files, read_file, search_text, write_file, edit_file, run_command.
+У тебя есть инструменты: list_files, read_file, search_text, write_file, edit_file, run_command, update_plan.
 Правила:
-1. Сначала изучи файлы (list_files / search_text / read_file), потом вноси изменения.
-2. Предпочитай edit_file вместо полной перезаписи через write_file.
-3. Если модель не поддерживает native tool_calls, выведи вызов строго в формате:
+1. Для многошаговых задач сначала сформируй план через update_plan и отмечай шаги по ходу работы.
+2. Сначала изучи файлы (list_files / search_text / read_file), потом вноси изменения.
+3. Предпочитай edit_file вместо полной перезаписи через write_file.
+4. После правки кода запусти проверку (сборку или тесты через run_command). Если есть ошибки — прочитай stderr, исправь и повтори.
+5. Если модель не поддерживает native tool_calls, выведи вызов строго в формате:
 <tool_call>{"name":"read_file","arguments":{"path":"README.md"}}</tool_call>
-4. После выполнения задачи коротко сообщи, что изменено и проверено.`;
+6. После выполнения задачи коротко сообщи, что изменено и проверено.`;
 
   // Chess state
   let board = new AstroEngine.Board(AstroEngine.START_FEN);
@@ -278,6 +304,92 @@
     });
   }
 
+  let renderQueued = false;
+  function scheduleRenderMessages() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      renderMessages();
+    });
+  }
+
+  let cachedWsFiles = [];
+
+  function renderPlanBar(steps) {
+    const el = $("plan-bar");
+    if (!Array.isArray(steps) || !steps.length) {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      return;
+    }
+    el.classList.remove("hidden");
+    const statusMap = { done: "Выполнено", in_progress: "В работе", pending: "Ожидает" };
+    el.innerHTML = steps
+      .map((s) => `<div class="plan-item ${esc(s.status || "pending")}"><span>${esc(s.title || "")}</span><span>${esc(statusMap[s.status] || "Ожидает")}</span></div>`)
+      .join("");
+  }
+
+  async function refreshWorkspaceDrawer() {
+    if (!workspacePath) {
+      $("drawer-files").innerHTML = '<div class="muted small">Сначала выберите рабочую папку.</div>';
+      $("drawer-git").innerHTML = '<div class="muted small">Сначала выберите рабочую папку.</div>';
+      return;
+    }
+    try {
+      const files = await invoke("agent_list_files", { root: workspacePath, subdir: "", maxEntries: 150 });
+      cachedWsFiles = files.filter((x) => !x.is_dir).map((x) => x.path);
+      const box = $("drawer-files");
+      box.innerHTML = "";
+      files.forEach((f) => {
+        const btn = document.createElement("button");
+        btn.className = "ws-file-row";
+        btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.is_dir ? "[dir] " + f.path : f.path)}</span>`;
+        if (!f.is_dir) {
+          btn.onclick = () => {
+            const inp = $("prompt-input");
+            inp.value = `${inp.value}${inp.value && !inp.value.endsWith(" ") ? " " : ""}@${f.path} `;
+            inp.focus();
+          };
+        }
+        box.appendChild(btn);
+      });
+    } catch {}
+
+    try {
+      const st = await invoke("agent_git_status", { root: workspacePath });
+      const gbox = $("drawer-git");
+      gbox.innerHTML = "";
+      const lines = st.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (!lines.length) {
+        gbox.innerHTML = '<div class="muted small">Изменений нет или это не Git-репозиторий.</div>';
+      } else {
+        lines.forEach((ln) => {
+          const code = ln.slice(0, 2).trim();
+          const rel = ln.slice(2).trim();
+          const row = document.createElement("div");
+          row.className = "ws-file-row";
+          row.innerHTML = `<span style="color:var(--accent);flex-shrink:0">${esc(code)}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rel)}</span>`;
+          const rev = document.createElement("span");
+          rev.className = "chat-del";
+          rev.textContent = "Откат";
+          rev.onclick = async (e) => {
+            e.stopPropagation();
+            try {
+              await invoke("agent_git_restore", { root: workspacePath, relPath: rel });
+              toast("Восстановлен " + rel);
+              refreshWorkspaceDrawer();
+            } catch (err) {
+              toast("Ошибка: " + (err?.message || String(err)));
+            }
+          };
+          row.appendChild(rev);
+          gbox.appendChild(row);
+        });
+      }
+    } catch {}
+  }
+
   function renderMessages() {
     const chat = activeChat();
     $("chat-title").textContent = chat.title;
@@ -304,6 +416,30 @@
         b.className = "ai-bubble";
         b.innerHTML = renderAiHtml(m.text);
         row.appendChild(b);
+        if (Array.isArray(m.toolSteps) && m.toolSteps.length) {
+          m.toolSteps.forEach((ts) => {
+            const c = appendToolStepCard(row, ts.name, ts.summary);
+            c.setResult(ts.status, ts.cls, ts.output);
+          });
+        }
+        if (m === chat.messages[chat.messages.length - 1] && !isGenerating) {
+          const acts = document.createElement("div");
+          acts.className = "msg-actions";
+          const regen = document.createElement("button");
+          regen.className = "msg-action-btn";
+          regen.textContent = "Регенерировать";
+          regen.onclick = () => {
+            const prevUser = [...chat.messages].slice(0, -1).reverse().find((x) => x.isUser);
+            if (!prevUser) return;
+            chat.messages.pop();
+            $("prompt-input").value = prevUser.text;
+            chat.messages.pop();
+            saveJson(STORAGE_CHATS, chats);
+            sendPrompt();
+          };
+          acts.appendChild(regen);
+          row.appendChild(acts);
+        }
       }
       box.appendChild(row);
     });
@@ -504,7 +640,10 @@
     try {
       let resText = "";
       let revertFn = null;
-      if (name === "list_files") {
+      if (name === "update_plan") {
+        renderPlanBar(args.steps || []);
+        resText = "План обновлён";
+      } else if (name === "list_files") {
         const items = await invoke("agent_list_files", { root: workspacePath, subdir: args.subdir || "" });
         resText = items.map((x) => `${x.is_dir ? "[dir] " : ""}${x.path}${x.is_dir ? "" : ` (${x.size} B)`}`).join("\n") || "Папка пуста";
       } else if (name === "read_file") {
@@ -663,7 +802,7 @@
               const visible = stepText.replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, "").trim();
               if (visible) {
                 aiMsg.text = baseText + visible;
-                renderMessages();
+                scheduleRenderMessages();
               }
             }
             if (Array.isArray(delta.tool_calls)) {
@@ -795,7 +934,7 @@
             const delta = obj.choices?.[0]?.delta?.content || "";
             if (delta) {
               aiMsg.text += delta;
-              renderMessages();
+              scheduleRenderMessages();
             }
           } catch {}
         }
@@ -1451,6 +1590,50 @@
       $("llm-logs-box").textContent = txt.trim() || "Нет записей";
     } catch {}
   }
+
+  $("btn-toggle-drawer").onclick = () => {
+    const d = $("ws-drawer");
+    d.classList.toggle("hidden");
+    if (!d.classList.contains("hidden")) refreshWorkspaceDrawer();
+  };
+  $("btn-refresh-drawer").onclick = refreshWorkspaceDrawer;
+  document.querySelectorAll(".drawer-tab").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll(".drawer-tab").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      $("drawer-files").classList.toggle("hidden", b.dataset.dtab !== "files");
+      $("drawer-git").classList.toggle("hidden", b.dataset.dtab !== "git");
+    };
+  });
+
+  $("prompt-input").addEventListener("input", () => {
+    const val = $("prompt-input").value;
+    const popup = $("at-popup");
+    const m = val.match(/@([a-zA-Z0-9_.\-/\\]*)$/);
+    if (currentMode !== "agent" || !m || !cachedWsFiles.length) {
+      popup.classList.add("hidden");
+      return;
+    }
+    const q = m[1].toLowerCase();
+    const hits = cachedWsFiles.filter((f) => f.toLowerCase().includes(q)).slice(0, 8);
+    if (!hits.length) {
+      popup.classList.add("hidden");
+      return;
+    }
+    popup.innerHTML = "";
+    hits.forEach((f) => {
+      const it = document.createElement("button");
+      it.className = "at-item";
+      it.textContent = f;
+      it.onclick = () => {
+        $("prompt-input").value = val.replace(/@([a-zA-Z0-9_.\-/\\]*)$/, `@${f} `);
+        popup.classList.add("hidden");
+        $("prompt-input").focus();
+      };
+      popup.appendChild(it);
+    });
+    popup.classList.remove("hidden");
+  });
 
   $("btn-refresh-logs").onclick = refreshLlmLogs;
   $("btn-dl-custom-gguf").onclick = async () => {

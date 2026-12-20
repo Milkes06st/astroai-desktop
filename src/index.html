@@ -13,7 +13,7 @@
         <img src="astro_logo.png" alt="astroai" class="brand-logo" />
         <div>
           <div class="brand-name">astroai</div>
-          <div class="brand-sub">Desktop 1.1.1</div>
+          <div class="brand-sub">Desktop 1.1.2</div>
         </div>
       </div>
 
@@ -53,13 +53,29 @@
           </div>
           <div class="workspace-actions">
             <span id="agent-steps-badge" class="status-text">Чтение автоматически, запись и команды с подтверждением</span>
+            <button id="btn-toggle-drawer" class="icon-btn">Файлы и Git</button>
             <button id="btn-pick-workspace" class="icon-btn accent">Выбрать папку</button>
           </div>
         </div>
 
-        <div id="messages" class="messages"></div>
+        <div id="chat-body" class="chat-body">
+          <div class="chat-col">
+            <div id="plan-bar" class="plan-bar hidden"></div>
+            <div id="messages" class="messages"></div>
+          </div>
+          <aside id="ws-drawer" class="ws-drawer hidden">
+            <div class="drawer-tabs">
+              <button class="drawer-tab active" data-dtab="files">Файлы</button>
+              <button class="drawer-tab" data-dtab="git">Git</button>
+              <button id="btn-refresh-drawer" class="icon-btn" style="margin-left:auto">Обновить</button>
+            </div>
+            <div id="drawer-files" class="drawer-content"></div>
+            <div id="drawer-git" class="drawer-content hidden"></div>
+          </aside>
+        </div>
 
         <div class="composer-wrap">
+          <div id="at-popup" class="at-popup hidden"></div>
           <div class="composer">
             <textarea id="prompt-input" rows="1" placeholder="Спросите astroai..."></textarea>
             <button id="btn-send" class="send-btn">Отправить</button>
