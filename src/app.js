@@ -26,6 +26,15 @@
   let currentMode = "chat";
   let workspacePath = localStorage.getItem(STORAGE_WORKSPACE) || "";
   let allowAllWriteInSession = false;
+  let pendingAttachments = [];
+  let taskCheckpoint = new Map();
+
+  const PROMPT_PRESETS = {
+    default: "",
+    coding: "Отвечай как опытный инженер: сразу давай рабочий, минимальный и чистый код без лишней воды.",
+    review: "Сфокусируйся на багах, безопасности, краевых случаях и производительности. Пиши конкретно по файлам и строкам.",
+    tests: "Пиши компактные, детерминированные модульные тесты, покрывающие основной сценарий и краевые случаи.",
+  };
 
   const AGENT_TOOLS = [
     {
@@ -292,8 +301,31 @@
     visible.forEach((c) => {
       const btn = document.createElement("button");
       btn.className = "chat-item" + (c.id === activeChatId ? " active" : "");
-      btn.innerHTML = `<span class="chat-item-title">${esc(c.title)}</span>`;
-      btn.onclick = () => { activeChatId = c.id; renderChatList(); renderMessages(); showView("chat"); };
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "chat-item-title";
+      titleSpan.textContent = c.title;
+      titleSpan.ondblclick = (e) => {
+        e.stopPropagation();
+        const next = prompt("Новое название чата:", c.title);
+        if (next && next.trim()) {
+          c.title = next.trim().slice(0, 60);
+          saveJson(STORAGE_CHATS, chats);
+          renderChatList();
+          if (c.id === activeChatId) $("chat-title").textContent = c.title;
+        }
+      };
+      btn.appendChild(titleSpan);
+      btn.onclick = () => {
+        activeChatId = c.id;
+        if (c.workspace) {
+          workspacePath = c.workspace;
+          $("workspace-path").textContent = workspacePath;
+        }
+        if (c.mode) setMode(c.mode);
+        renderChatList();
+        renderMessages();
+        showView("chat");
+      };
       if (chats.length > 1) {
         const del = document.createElement("span");
         del.className = "chat-del";
@@ -405,11 +437,33 @@
         btn.className = "ws-file-row";
         btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.is_dir ? "[dir] " + f.path : f.path)}</span>`;
         if (!f.is_dir) {
-          btn.onclick = () => {
+          btn.onclick = async () => {
+            const pbox = $("file-preview-box");
+            pbox.classList.remove("hidden");
+            pbox.textContent = "Чтение " + f.path + "...";
+            try {
+              const content = await invoke("agent_read_file", {
+                root: workspacePath,
+                relPath: f.path,
+                startLine: 1,
+                endLine: 160,
+              });
+              pbox.textContent = content || "Файл пуст";
+            } catch (err) {
+              pbox.textContent = "Ошибка чтения: " + (err?.message || String(err));
+            }
+          };
+          const ins = document.createElement("span");
+          ins.className = "chat-del";
+          ins.textContent = "@";
+          ins.title = "Вставить в запрос";
+          ins.onclick = (e) => {
+            e.stopPropagation();
             const inp = $("prompt-input");
             inp.value = `${inp.value}${inp.value && !inp.value.endsWith(" ") ? " " : ""}@${f.path} `;
             inp.focus();
           };
+          btn.appendChild(ins);
         }
         box.appendChild(btn);
       });
@@ -715,6 +769,10 @@
             .filter((l) => /^\d+: /.test(l))
             .map((l) => l.replace(/^\d+: /, ""))
             .join("\n");
+          const cpKey = args.path || "";
+          if (cpKey && !taskCheckpoint.has(cpKey)) {
+            taskCheckpoint.set(cpKey, backupContent);
+          }
         } catch {
           backupContent = null;
         }
@@ -914,8 +972,20 @@
         : m.text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\|channel>thought[\s\S]*?<channel\|>/gi, "").trim(),
     }));
 
+    let projectRules = "";
+    for (const ruleFile of ["ASTRO.md", "AGENTS.md"]) {
+      try {
+        const rules = await invoke("agent_read_file", { root: workspacePath, relPath: ruleFile, startLine: 1, endLine: 200 });
+        if (rules && rules.trim()) {
+          projectRules = `\n\nПравила проекта (${ruleFile}):\n${rules.slice(0, 3000)}`;
+          break;
+        }
+      } catch {}
+    }
+    taskCheckpoint = new Map();
+    const presetText = PROMPT_PRESETS[settings.promptPreset || "default"] || "";
     const conversation = [
-      { role: "system", content: AGENT_SYSTEM_PROMPT + projectMap },
+      { role: "system", content: AGENT_SYSTEM_PROMPT + (presetText ? `\n${presetText}` : "") + projectRules + projectMap },
       ...historyMsgs,
     ];
 
@@ -1012,6 +1082,17 @@
     }
     saveJson(STORAGE_CHATS, chats);
     $("status-line").textContent = "";
+    if (taskCheckpoint.size > 0) {
+      const snap = new Map(taskCheckpoint);
+      const cpCard = appendToolStepCard($("messages"), "checkpoint", `${snap.size} изм. файл(ов)`);
+      cpCard.setResult("Сохранён", "done", [...snap.keys()].join("\n"), async () => {
+        for (const [rel, oldContent] of snap.entries()) {
+          await invoke("agent_write_file", { root: workspacePath, relPath: rel, content: oldContent });
+        }
+        refreshWorkspaceDrawer();
+        toast(`Откачено файлов: ${snap.size}`);
+      });
+    }
   }
 
   function expandSlashCommand(text) {
@@ -1052,8 +1133,18 @@
 
     input.value = "";
     const chat = activeChat();
-    if (!chat.messages.length) chat.title = text.slice(0, 42);
-    chat.messages.push({ isUser: true, text });
+    if (!chat.messages.length) chat.title = rawText.slice(0, 42);
+    chat.mode = currentMode;
+    chat.workspace = workspacePath || chat.workspace || "";
+    const attachedBlock = pendingAttachments.length
+      ? "\n\n" + pendingAttachments.map((a) => `Файл ${a.name}:\n${a.content}`).join("\n\n")
+      : "";
+    const displayText = pendingAttachments.length
+      ? `${text}\n[Файлы: ${pendingAttachments.map((a) => a.name).join(", ")}]`
+      : text;
+    pendingAttachments = [];
+    renderAttachments();
+    chat.messages.push({ isUser: true, text: displayText + (currentMode === "agent" ? attachedBlock : "") });
     isGenerating = true;
     $("btn-send").textContent = "Стоп";
     abortCtrl = new AbortController();
@@ -2051,6 +2142,91 @@
       document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
       $("at-popup").classList.add("hidden");
     }
+  });
+
+  function renderAttachments() {
+    const box = $("drop-attachments");
+    if (!pendingAttachments.length) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    box.innerHTML = "";
+    pendingAttachments.forEach((att, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "attach-item";
+      const sp = document.createElement("span");
+      sp.textContent = att.name;
+      const rm = document.createElement("button");
+      rm.textContent = "Убрать";
+      rm.onclick = () => {
+        pendingAttachments.splice(idx, 1);
+        renderAttachments();
+      };
+      chip.append(sp, rm);
+      box.appendChild(chip);
+    });
+  }
+
+  const composerEl = document.querySelector(".composer");
+  composerEl.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    composerEl.classList.add("drag-over");
+  });
+  composerEl.addEventListener("dragleave", () => composerEl.classList.remove("drag-over"));
+  composerEl.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    composerEl.classList.remove("drag-over");
+    const files = [...(e.dataTransfer?.files || [])].slice(0, 5);
+    for (const f of files) {
+      if (f.size > 512 * 1024) {
+        toast(`Файл ${f.name} больше 512 КБ`);
+        continue;
+      }
+      try {
+        const content = await f.text();
+        pendingAttachments.push({ name: f.name, content: content.slice(0, 12000) });
+      } catch {
+        toast(`Не удалось прочитать ${f.name}`);
+      }
+    }
+    renderAttachments();
+  });
+
+  $("btn-export-chat").onclick = () => {
+    const chat = activeChat();
+    if (!chat.messages.length) return toast("Чат пуст");
+    const md = [
+      `# ${chat.title}`,
+      "",
+      ...chat.messages.map((m) => `## ${m.isUser ? "Пользователь" : "astroai"}\n\n${m.text || ""}\n`),
+    ].join("\n");
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(chat.title || "astroai-chat").replace(/[^\wа-яА-Я-]+/g, "_")}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast("Экспортировано в Markdown");
+  };
+
+  document.querySelectorAll("#provider-presets .chip").forEach((b) => {
+    b.onclick = () => {
+      $("ext-url").value = b.dataset.purl;
+      $("ext-model").value = b.dataset.pmodel;
+      toast("Подставлен шаблон " + b.textContent);
+    };
+  });
+
+  document.querySelectorAll("#prompt-presets .chip").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ppreset === (settings.promptPreset || "default"));
+    b.onclick = () => {
+      document.querySelectorAll("#prompt-presets .chip").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      settings.promptPreset = b.dataset.ppreset;
+      saveJson(STORAGE_SETTINGS, settings);
+    };
   });
 
   renderChatList();

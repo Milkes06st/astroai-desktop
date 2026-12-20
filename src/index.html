@@ -13,7 +13,7 @@
         <img src="astro_logo.png" alt="astroai" class="brand-logo" />
         <div>
           <div class="brand-name">astroai</div>
-          <div class="brand-sub">Desktop 1.1.4</div>
+          <div class="brand-sub">Desktop 1.1.5</div>
         </div>
       </div>
 
@@ -42,6 +42,7 @@
               <button class="mode-btn active" data-mode="chat">Чат</button>
               <button class="mode-btn" data-mode="agent">Агент</button>
             </div>
+            <button id="btn-export-chat" class="icon-btn">Экспорт</button>
             <button id="btn-share-chat" class="icon-btn">Поделиться</button>
             <button id="btn-topbar-chess" class="icon-btn accent">Шахматы</button>
           </div>
@@ -71,12 +72,14 @@
               <button id="btn-refresh-drawer" class="icon-btn" style="margin-left:auto">Обновить</button>
             </div>
             <div id="drawer-files" class="drawer-content"></div>
+            <div id="file-preview-box" class="file-preview-box hidden"></div>
             <div id="drawer-git" class="drawer-content hidden"></div>
             <div id="git-diff-preview"></div>
           </aside>
         </div>
 
         <div class="composer-wrap">
+          <div id="drop-attachments" class="drop-attachments hidden"></div>
           <div id="at-popup" class="at-popup hidden"></div>
           <div class="composer">
             <textarea id="prompt-input" rows="1" placeholder="Спросите astroai..."></textarea>
@@ -170,7 +173,13 @@
         <div id="local-models-list" class="models-list"></div>
       </div>
       <div class="panel">
-        <div class="panel-title">Внешний API (OpenAI-совместимый: DeepSeek, OpenRouter, Ollama, LM Studio)</div>
+        <div class="panel-title">Внешний API (OpenAI-совместимый)</div>
+        <div class="chip-row" style="margin-bottom:10px" id="provider-presets">
+          <button class="chip" data-purl="http://127.0.0.1:11434/v1" data-pmodel="qwen2.5-coder:7b">Ollama</button>
+          <button class="chip" data-purl="http://127.0.0.1:1234/v1" data-pmodel="local-model">LM Studio</button>
+          <button class="chip" data-purl="https://openrouter.ai/api/v1" data-pmodel="deepseek/deepseek-chat">OpenRouter</button>
+          <button class="chip" data-purl="https://api.deepseek.com/v1" data-pmodel="deepseek-chat">DeepSeek</button>
+        </div>
         <div class="form-grid">
           <label>Base URL <input id="ext-url" type="text" placeholder="https://api.deepseek.com/v1" class="text-input" /></label>
           <label>Модель <input id="ext-model" type="text" placeholder="deepseek-chat" class="text-input" /></label>
@@ -220,6 +229,15 @@
         <label>Контекст <input id="set-ctx" type="number" step="512" min="1024" max="32768" value="8192" /></label>
         <label>Потоки CPU <input id="set-threads" type="number" min="1" max="32" value="4" /></label>
         <label style="grid-column:span 2">Слои на GPU (VRAM, 0 — только RAM, остаток уходит в RAM) <input id="set-gpu-layers" type="number" min="0" max="999" value="20" /></label>
+        <div style="grid-column:span 2">
+          <div class="panel-title" style="margin-bottom:6px">Пресет системного промпта</div>
+          <div class="chip-row" id="prompt-presets">
+            <button class="chip active" data-ppreset="default">Обычный</button>
+            <button class="chip" data-ppreset="coding">Кодинг</button>
+            <button class="chip" data-ppreset="review">Ревью</button>
+            <button class="chip" data-ppreset="tests">Тесты</button>
+          </div>
+        </div>
         <label class="checkbox-row"><input id="set-thinking" type="checkbox" checked /> Показывать блок мыслей</label>
       </div>
       <div class="modal-foot">

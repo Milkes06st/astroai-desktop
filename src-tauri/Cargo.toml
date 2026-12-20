@@ -1,6 +1,6 @@
 [package]
 name = "astroai-desktop"
-version = "1.1.4"
+version = "1.1.5"
 description = "AstroAI Desktop — Local LLM + Astro Gambit 1 NNUE Chess"
 authors = ["AstroAI"]
 edition = "2021"

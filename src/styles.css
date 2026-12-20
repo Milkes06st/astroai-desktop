@@ -1072,3 +1072,45 @@ button, input, textarea {
 .msg-action-btn:hover {
   color: var(--accent);
 }
+
+.file-preview-box {
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-family: Consolas, "Cascadia Code", monospace;
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.drop-attachments {
+  max-width: 820px;
+  margin: 0 auto 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attach-item {
+  background: var(--surface-2);
+  color: var(--accent);
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.attach-item button {
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.composer.drag-over {
+  background: var(--surface-2);
+}
