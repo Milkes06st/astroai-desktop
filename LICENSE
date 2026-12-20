@@ -1,0 +1,28 @@
+AstroAI Software License — All Rights Reserved
+Copyright (c) 2026 Milkes06st (astro.zetro.sbs). All rights reserved.
+
+This repository contains proprietary software ("astroai").
+
+Without the prior written permission of the copyright holder, you may NOT:
+1. Copy, reproduce, distribute, publish, sublicense, sell, or redistribute
+   the source code, compiled binaries, installers, UI designs, icons, or
+   branding assets ("astroai").
+2. Remove, alter, or obscure any copyright, attribution, or trademark notices.
+3. Rebrand, clone, or republish this application or derivative works without
+   explicit written permission and clear attribution to AstroAI (Milkes06st /
+   https://astro.zetro.sbs).
+
+Permitted use:
+- Downloading and running official release binaries provided by the copyright
+  holder for personal, non-commercial use.
+
+Third-party & separately licensed components:
+- Astro Gambit 1 chess engine (`engine/astro_gambit_nnue.cpp` and
+  `astro_gambit_nnue_v9.bin`) is separately licensed under the MIT License
+  (https://huggingface.co/Milkes0/astro-gambit-1).
+- llama.cpp, Tauri, and other open-source dependencies remain under their
+  respective open-source licenses.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,
+DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.
