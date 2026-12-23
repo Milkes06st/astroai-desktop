@@ -1588,12 +1588,67 @@
     }
   }
 
-  function applyUciMove(uci) {
+  function sqToVisualRC(sq) {
+    const rank = sq >> 3;
+    const file = sq & 7;
+    const r = flipped ? rank : 7 - rank;
+    const c = flipped ? 7 - file : file;
+    return [r, c];
+  }
+
+  function animateBoardMove(fromSq, toSq, pieceIdx, capturedIdx) {
+    const el = $("chess-board");
+    if (!el || fromSq < 0 || toSq < 0 || pieceIdx >= 12) return;
+    const [fr, fc] = sqToVisualRC(fromSq);
+    const [tr, tc] = sqToVisualRC(toSq);
+
+    if (capturedIdx >= 0 && capturedIdx < 12) {
+      const burst = document.createElement("div");
+      burst.className = "capture-burst";
+      burst.style.left = `${tc * 12.5}%`;
+      burst.style.top = `${tr * 12.5}%`;
+      el.appendChild(burst);
+
+      const ghost = document.createElement("div");
+      ghost.className = "capture-ghost " + (capturedIdx < 6 ? "w" : "b");
+      ghost.textContent = GLYPH[PCHAR[capturedIdx].toLowerCase()];
+      ghost.style.left = `${tc * 12.5}%`;
+      ghost.style.top = `${tr * 12.5}%`;
+      el.appendChild(ghost);
+      setTimeout(() => { burst.remove(); ghost.remove(); }, 340);
+    }
+
+    const mover = document.createElement("div");
+    mover.className = "anim-piece " + (pieceIdx < 6 ? "w" : "b");
+    mover.textContent = GLYPH[PCHAR[pieceIdx].toLowerCase()];
+    mover.style.left = `${fc * 12.5}%`;
+    mover.style.top = `${fr * 12.5}%`;
+    mover.style.transform = "translate(0%, 0%) scale(1.12)";
+    el.appendChild(mover);
+
+    const dx = (tc - fc) * 100;
+    const dy = (tr - fr) * 100;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        mover.style.transform = `translate(${dx}%, ${dy}%) scale(1)`;
+      });
+    });
+    setTimeout(() => mover.remove(), 230);
+  }
+
+  function applyUciMove(uci, withAnim = false) {
     const legal = board.legalMoves();
     const m = legal.find((x) => AstroEngine.mUci(x) === uci);
     if (!m) return false;
+    const fromSq = AstroEngine.mFrom(m);
+    const toSq = AstroEngine.mTo(m);
+    const movingPiece = board.sq[fromSq];
+    const capturedPiece = board.sq[toSq] < 12 ? board.sq[toSq] : -1;
     board.makeMove(m);
     moveHistory.push(uci);
+    if (withAnim) {
+      setTimeout(() => animateBoardMove(fromSq, toSq, movingPiece, capturedPiece), 0);
+    }
     return true;
   }
 
@@ -1627,7 +1682,7 @@
   }
 
   function makePlayerMove(uci) {
-    if (!applyUciMove(uci)) return;
+    if (!applyUciMove(uci, true)) return;
     selectedSq = -1;
     legalFromSel = [];
     legalTargets = new Set();
@@ -1649,7 +1704,7 @@
         sideToMove: board.side === 0 ? "w" : "b",
       });
       if (res?.bestmove) {
-        applyUciMove(res.bestmove);
+        applyUciMove(res.bestmove, true);
         updateEvalUi(res.score_white_cp || 0);
         const knps = Math.round((res.nps || 0) / 1000);
         $("chess-telemetry").textContent = `d${res.depth} • ${res.nodes} узлов • ${knps}k nps • ход ${res.bestmove}`;
